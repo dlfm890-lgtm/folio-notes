@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to attach installer to (e.g. v1.2.1)'
+        description: 'Release tag to attach assets to (e.g. v1.2.5)'
         required: true
 
 permissions:
@@ -29,10 +29,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build Windows NSIS Setup Installer (.exe)
-        run: npm run dist:win
+      - name: Build Windows NSIS Setup Installer (.exe) & Portable (.zip)
+        shell: pwsh
+        run: |
+          npm run dist:win
+          $ver = (Get-Content package.json | ConvertFrom-Json).version
+          npx electron-packager . Folio --platform=win32 --arch=x64 --icon=build/icon.ico --app-version=$ver --out=release-pkg --overwrite --ignore="^/(src|release|release-pkg|release-dmg|release-installer|\.git|\.github)"
+          Compress-Archive -Path "release-pkg/Folio-win32-x64/*" -DestinationPath "release-installer/Folio-$ver-win-x64.zip" -Force
 
-      - name: Upload Setup Installer to GitHub Release
+      - name: Upload Windows Assets to GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -40,5 +45,48 @@ jobs:
           $tag = "${{ github.event.inputs.tag }}"
           if (-not $tag) { $tag = "${{ github.ref_name }}" }
           $exe = Get-ChildItem -Path "release-installer" -Filter "Folio-Setup-*.exe" | Select-Object -First 1
-          if (-not $exe) { throw "Setup exe not found" }
-          gh release upload $tag $exe.FullName --clobber
+          $zip = Get-ChildItem -Path "release-installer" -Filter "Folio-*-win-x64.zip" | Select-Object -First 1
+          if ($exe) { gh release upload $tag $exe.FullName --clobber }
+          if ($zip) { gh release upload $tag $zip.FullName --clobber }
+
+  build-mac:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build macOS Apple Silicon DMG
+        run: |
+          npm run build
+          VER=$(node -p "require('./package.json').version")
+          npx electron-packager . Folio \
+            --platform=darwin --arch=arm64 \
+            --icon=build/icon.icns \
+            --extend-info=build/Info.plist \
+            --app-bundle-id=com.folio.notes \
+            --app-version="$VER" \
+            --out=release-pkg --overwrite \
+            --ignore="^/(src|release|release-pkg|release-dmg|release-installer|\.git|\.github)"
+          mkdir -p release-dmg/staging
+          cp -R "release-pkg/Folio-darwin-arm64/Folio.app" release-dmg/staging/
+          ln -s /Applications release-dmg/staging/Applications
+          cp LICENSE release-dmg/staging/LICENSE.txt
+          hdiutil create -volname "Folio $VER" -srcfolder release-dmg/staging -ov -format UDZO "release-dmg/Folio-$VER-arm64.dmg"
+
+      - name: Upload macOS DMG to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          DMG=$(ls release-dmg/Folio-*-arm64.dmg | head -n 1)
+          gh release upload "$TAG" "$DMG" --clobber
