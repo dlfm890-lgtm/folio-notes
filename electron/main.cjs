@@ -1729,6 +1729,7 @@ app.whenReady().then(() => {
 
   createWindow();
   startVaultWatcher();
+  ensureExternalMcpScript();
   if (config.bridge?.enabled) {
     startAgentBridgeServer();
   }
@@ -2813,10 +2814,20 @@ function startAgentBridgeServer() {
 
       if (req.method === 'GET' && pathname === '/api/pages') {
         const folderFilter = urlObj.searchParams.get('folder') || '';
+        const tagFilter = (urlObj.searchParams.get('tag') || '').replace(/^#/, '').trim().toLowerCase();
+        const catFilter = (urlObj.searchParams.get('category') || '').trim().toLowerCase();
         const q = (urlObj.searchParams.get('q') || '').trim().toLowerCase();
         const pages = listAllPages()
           .filter((p) => !p.isTrashed)
           .filter((p) => (!folderFilter ? true : (p.folder || '').startsWith(folderFilter)))
+          .filter((p) => {
+            if (!tagFilter) return true;
+            const inProps = Array.isArray(p.props?.tags) && p.props.tags.some((t) => String(t).toLowerCase() === tagFilter);
+            const inBody = (p.content || '').toLowerCase().includes(`#${tagFilter}`);
+            const inYaml = String(p.yamlMeta?.tags || '').toLowerCase().includes(tagFilter);
+            return inProps || inBody || inYaml;
+          })
+          .filter((p) => (!catFilter ? true : String(p.yamlMeta?.category || '').toLowerCase() === catFilter))
           .filter((p) =>
             !q
               ? true
@@ -2834,7 +2845,51 @@ function startAgentBridgeServer() {
             yamlMeta: p.yamlMeta,
             updatedAt: p.updatedAt,
           }));
-        return sendJson(200, { folders: listAllFolders(), pages });
+        return sendJson(200, { folders: listAllFolders(), count: pages.length, pages });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/search') {
+        const q = (urlObj.searchParams.get('q') || '').trim().toLowerCase();
+        const limit = Math.min(50, Math.max(1, parseInt(urlObj.searchParams.get('limit') || '10', 10) || 10));
+        if (!q) return sendJson(200, { query: '', count: 0, results: [] });
+        const results = [];
+        for (const p of listAllPages()) {
+          if (p.isTrashed) continue;
+          const titleMatch = (p.title || '').toLowerCase().includes(q);
+          const lines = (p.content || '').split('\n');
+          const matchedLines = lines
+            .map((line, idx) => ({ line: line.trim(), lineNo: idx + 1 }))
+            .filter((item) => item.line.toLowerCase().includes(q))
+            .slice(0, 4);
+          if (titleMatch || matchedLines.length > 0) {
+            results.push({
+              id: p.id,
+              title: p.title,
+              folder: p.folder || '',
+              category: p.yamlMeta?.category || '',
+              updatedAt: p.updatedAt,
+              matches: matchedLines,
+            });
+          }
+          if (results.length >= limit) break;
+        }
+        return sendJson(200, { query: q, count: results.length, results });
+      }
+
+      if (req.method === 'POST' && /^\/api\/pages\/[^/]+\/append$/.test(pathname)) {
+        const pageId = decodeURIComponent(pathname.slice('/api/pages/'.length, -'/append'.length));
+        const existing = listAllPages().find((p) => p.id === pageId && !p.isTrashed);
+        if (!existing) return sendJson(404, { error: 'Page not found' });
+        const body = await readJsonBody(req);
+        const snippet = String(body.markdown || '').trim();
+        if (!snippet) return sendJson(400, { error: 'markdown is required' });
+        const sep = existing.content.trim().length > 0 ? '\n\n' : '';
+        const saved = savePageToDisk({
+          ...existing,
+          content: `${existing.content.trimEnd()}${sep}${snippet}\n`,
+        });
+        notifyVaultUpdated();
+        return sendJson(200, saved);
       }
 
       if (req.method === 'GET' && pathname.startsWith('/api/pages/')) {
@@ -2847,6 +2902,20 @@ function startAgentBridgeServer() {
       if (req.method === 'POST' && pathname === '/api/pages') {
         const body = await readJsonBody(req);
         const nowIso = new Date().toISOString();
+        const yamlMeta = { ...(body.yamlMeta && typeof body.yamlMeta === 'object' ? body.yamlMeta : {}) };
+        if (body.category) yamlMeta.category = String(body.category);
+        const tagsArr = Array.isArray(body.tags)
+          ? body.tags.map((t) => String(t).replace(/^#/, '').trim()).filter(Boolean)
+          : [];
+        if (tagsArr.length > 0) yamlMeta.tags = tagsArr.join(', ');
+        let contentStr = String(body.content || '');
+        if (tagsArr.length > 0) {
+          const missingTags = tagsArr.filter((t) => !contentStr.includes(`#${t}`));
+          if (missingTags.length > 0) {
+            const tagLine = missingTags.map((t) => `#${t}`).join(' ');
+            contentStr = contentStr.trim() ? `${tagLine}\n\n${contentStr}` : `${tagLine}\n`;
+          }
+        }
         const newPage = {
           id: `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
           title: String(body.title || '새 페이지'),
@@ -2860,8 +2929,8 @@ function startAgentBridgeServer() {
           trashedAt: null,
           type: body.type === 'database' ? 'database' : 'page',
           props: body.props,
-          yamlMeta: body.yamlMeta,
-          content: String(body.content || ''),
+          yamlMeta: Object.keys(yamlMeta).length > 0 ? yamlMeta : undefined,
+          content: contentStr,
           createdAt: nowIso,
           updatedAt: nowIso,
         };
@@ -2878,6 +2947,7 @@ function startAgentBridgeServer() {
         const updated = {
           ...existing,
           ...(body.title !== undefined ? { title: String(body.title) } : {}),
+          ...(body.icon !== undefined ? { icon: body.icon } : {}),
           ...(body.content !== undefined ? { content: String(body.content) } : {}),
           ...(body.folder !== undefined ? { folder: normalizeRelativeFolder(body.folder) } : {}),
           ...(body.props !== undefined ? { props: { ...(existing.props || {}), ...body.props } } : {}),
@@ -2888,6 +2958,170 @@ function startAgentBridgeServer() {
         const saved = savePageToDisk(updated);
         notifyVaultUpdated();
         return sendJson(200, saved);
+      }
+
+      if (req.method === 'DELETE' && pathname.startsWith('/api/pages/')) {
+        const pageId = decodeURIComponent(pathname.slice('/api/pages/'.length));
+        const existing = listAllPages().find((p) => p.id === pageId && !p.isTrashed);
+        if (!existing) return sendJson(404, { error: 'Page not found' });
+        const trashed = savePageToDisk({
+          ...existing,
+          isTrashed: true,
+          isFavorite: false,
+          trashedAt: new Date().toISOString(),
+        });
+        notifyVaultUpdated();
+        return sendJson(200, { ok: true, trashedId: trashed.id });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/folders') {
+        const folders = listAllFolders();
+        return sendJson(200, { count: folders.length, folders });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/folders') {
+        const body = await readJsonBody(req);
+        const clean = normalizeRelativeFolder(body.path || '');
+        if (!clean) return sendJson(400, { error: 'path is required' });
+        lastSelfWriteAt = Date.now();
+        fs.mkdirSync(path.join(config.vaultPath, clean), { recursive: true });
+        notifyVaultUpdated();
+        return sendJson(201, { ok: true, path: clean, folders: listAllFolders() });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/tags') {
+        const tagCounts = {};
+        const categoryCounts = {};
+        for (const p of listAllPages()) {
+          if (p.isTrashed) continue;
+          const seen = new Set();
+          if (Array.isArray(p.props?.tags)) {
+            for (const t of p.props.tags) seen.add(String(t).trim());
+          }
+          const bodyMatches = (p.content || '').match(/(?:^|\s)#([가-힣a-zA-Z0-9_-]{1,24})/g) || [];
+          for (const m of bodyMatches) seen.add(m.trim().slice(1));
+          for (const t of seen) {
+            if (t) tagCounts[t] = (tagCounts[t] || 0) + 1;
+          }
+          const cat = String(p.yamlMeta?.category || '').trim();
+          if (cat) categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
+        }
+        return sendJson(200, { tags: tagCounts, categories: categoryCounts });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/daily') {
+        const now = new Date();
+        const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const dateStr = (urlObj.searchParams.get('date') || localToday).slice(0, 10);
+        const dailyTitle = `${dateStr} 오늘의 노트`;
+        const existing = listAllPages().find(
+          (p) => !p.isTrashed && (p.title === dailyTitle || p.title === dateStr || p.id === `pg_daily_${dateStr}`)
+        );
+        if (existing) return sendJson(200, existing);
+        const nowIso = now.toISOString();
+        const created = savePageToDisk({
+          id: `pg_daily_${dateStr}`,
+          title: dailyTitle,
+          icon: '☀️',
+          cover: null,
+          parentId: null,
+          order: 0,
+          isFavorite: false,
+          isTrashed: false,
+          trashedAt: null,
+          type: 'page',
+          content: `## 오늘의 핵심 목표\n- [ ] \n\n## 메모\n`,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        notifyVaultUpdated();
+        return sendJson(201, created);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/daily/capture') {
+        const body = await readJsonBody(req);
+        const memo = String(body.text || '').trim();
+        if (!memo) return sendJson(400, { error: 'text is required' });
+        const now = new Date();
+        const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const dailyTitle = `${todayStr} 오늘의 노트`;
+        const entry = `- **${timeStr}** ${memo}`;
+        const existing = listAllPages().find(
+          (p) => !p.isTrashed && (p.title === dailyTitle || p.title === todayStr || p.id === `pg_daily_${todayStr}`)
+        );
+        const nowIso = now.toISOString();
+        const saved = existing
+          ? savePageToDisk({
+              ...existing,
+              content: existing.content.trimEnd() ? `${existing.content.trimEnd()}\n${entry}\n` : `${entry}\n`,
+            })
+          : savePageToDisk({
+              id: `pg_daily_${todayStr}`,
+              title: dailyTitle,
+              icon: '☀️',
+              cover: null,
+              parentId: null,
+              order: 0,
+              isFavorite: false,
+              isTrashed: false,
+              trashedAt: null,
+              type: 'page',
+              content: `## 빠른 메모\n\n${entry}\n`,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+        notifyVaultUpdated();
+        return sendJson(201, saved);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/todos') {
+        const includeDone = urlObj.searchParams.get('includeDone') === 'true';
+        const todos = [];
+        for (const p of listAllPages()) {
+          if (p.isTrashed) continue;
+          const lines = (p.content || '').split('\n');
+          lines.forEach((line, idx) => {
+            const m = line.match(/^\s*-\s+\[([ xX])\]\s+(.+)$/);
+            if (!m) return;
+            const done = m[1].toLowerCase() === 'x';
+            if (!includeDone && done) return;
+            todos.push({
+              pageId: p.id,
+              pageTitle: p.title,
+              folder: p.folder || '',
+              lineNo: idx + 1,
+              done,
+              text: m[2].trim(),
+            });
+          });
+        }
+        return sendJson(200, { count: todos.length, todos });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/backlinks') {
+        const title = (urlObj.searchParams.get('title') || '').trim().toLowerCase();
+        if (!title) return sendJson(200, { count: 0, pages: [] });
+        const needle = `[[${title}]]`;
+        const matches = listAllPages()
+          .filter((p) => !p.isTrashed && (p.content || '').toLowerCase().includes(needle))
+          .map((p) => ({ id: p.id, title: p.title, folder: p.folder || '', updatedAt: p.updatedAt }));
+        return sendJson(200, { count: matches.length, pages: matches });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/databases') {
+        const active = listAllPages().filter((p) => !p.isTrashed);
+        const dbs = active
+          .filter((p) => p.type === 'database')
+          .map((db) => ({
+            id: db.id,
+            title: db.title,
+            icon: db.icon,
+            folder: db.folder || '',
+            statuses: db.dbSchema?.statuses || [],
+            itemCount: active.filter((p) => p.parentId === db.id).length,
+          }));
+        return sendJson(200, { count: dbs.length, databases: dbs });
       }
 
       if (req.method === 'GET' && pathname === '/api/schedule') {

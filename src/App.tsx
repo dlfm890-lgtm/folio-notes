@@ -21,6 +21,7 @@ import { GuideModal } from './components/GuideModal';
 import { AgentBridgeModal } from './components/AgentBridgeModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { UpdateModal } from './components/UpdateModal';
+import { NewNoteModal, CreateCategorizedNotePayload } from './components/NewNoteModal';
 
 const ONBOARDING_STORAGE_KEY = 'folio_onboarding_seen_v1';
 
@@ -57,6 +58,9 @@ export const App: React.FC = () => {
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [newNoteModal, setNewNoteModal] = useState<{ open: boolean; tag?: string; folder?: string }>({
+    open: false,
+  });
   const [agentBridgeOpen, setAgentBridgeOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -400,6 +404,53 @@ export const App: React.FC = () => {
       return saved;
     },
     [pages]
+  );
+
+  const handleCreateCategorizedNote = useCallback(
+    async (payload: CreateCategorizedNotePayload) => {
+      const nowIso = new Date().toISOString();
+      const id = `${payload.type === 'database' ? 'db' : 'pg'}_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+      const yamlMeta: Record<string, string> = {};
+      if (payload.category) yamlMeta.category = payload.category;
+      if (payload.tags.length > 0) yamlMeta.tags = payload.tags.join(', ');
+
+      const newPage: PageDoc = {
+        id,
+        title: payload.title,
+        icon: payload.icon || '📄',
+        cover: payload.type === 'database' ? 'gradient-aurora' : null,
+        parentId: null,
+        folder: payload.folder || '',
+        order: pages.length,
+        isFavorite: false,
+        isTrashed: false,
+        trashedAt: null,
+        type: payload.type,
+        dbSchema:
+          payload.type === 'database'
+            ? {
+                activeView: 'board',
+                statuses: DEFAULT_STATUSES,
+              }
+            : undefined,
+        yamlMeta: Object.keys(yamlMeta).length > 0 ? yamlMeta : undefined,
+        content: payload.content,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const saved = await storage.savePage(newPage);
+      setPages((prev) => [...prev, saved]);
+      setActivePageId(saved.id);
+      setShowRawMarkdown(false);
+      showToast(
+        payload.tags.length > 0
+          ? `${payload.icon} ${payload.category} 노트를 생성했습니다 (${payload.tags.map((t) => `#${t}`).join(' ')})`
+          : `${payload.icon} 새 노트를 생성했습니다.`
+      );
+    },
+    [pages.length, showToast]
   );
 
   const handleDuplicatePage = useCallback(
@@ -951,6 +1002,7 @@ export const App: React.FC = () => {
           onCreatePage={(parentId, type, folder) => {
             handleCreatePage(parentId, type, undefined, folder);
           }}
+          onOpenNewNote={(opts) => setNewNoteModal({ open: true, tag: opts?.tag, folder: opts?.folder })}
           onRenamePage={(pageId, newTitle) => updatePageById(pageId, { title: newTitle })}
           onDuplicatePage={handleDuplicatePage}
           onToggleFavorite={(page) =>
@@ -1122,6 +1174,7 @@ export const App: React.FC = () => {
       <AIAssistantPanel
         open={aiOpen}
         page={activePage}
+        allPages={pages}
         settings={aiSettings}
         onClose={() => setAiOpen(false)}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -1244,6 +1297,16 @@ export const App: React.FC = () => {
         open={updateModalOpen}
         updateInfo={updateInfo}
         onClose={() => setUpdateModalOpen(false)}
+      />
+
+      {/* Categorized New Note & Custom Note Types Modal */}
+      <NewNoteModal
+        open={newNoteModal.open}
+        folders={folders}
+        initialTag={newNoteModal.tag}
+        initialFolder={newNoteModal.folder}
+        onClose={() => setNewNoteModal({ open: false })}
+        onCreate={handleCreateCategorizedNote}
       />
 
       {/* External AI Agent & Calendar (.ics) Bridge Modal */}

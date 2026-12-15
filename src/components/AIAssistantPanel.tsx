@@ -19,6 +19,7 @@ import { InlineMarkdown } from './InlineMarkdown';
 interface AIAssistantPanelProps {
   open: boolean;
   page: PageDoc | null;
+  allPages?: PageDoc[];
   settings: AISettings;
   onClose: () => void;
   onOpenSettings: () => void;
@@ -69,6 +70,7 @@ const QUICK_PROMPTS: Array<{
 export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   open,
   page,
+  allPages = [],
   settings,
   onClose,
   onOpenSettings,
@@ -78,6 +80,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
   const [provider, setProvider] = useState<AIProvider>('gemini');
   const [userPickedProvider, setUserPickedProvider] = useState(false);
   const [includePageContext, setIncludePageContext] = useState(true);
+  const [searchWholeVault, setSearchWholeVault] = useState(false);
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [busy, setBusy] = useState(false);
@@ -134,11 +137,48 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
     setBusy(true);
 
     try {
+      let combinedContext: string | undefined =
+        includePageContext && page ? page.content : undefined;
+      let contextTitle: string | undefined =
+        includePageContext && page ? page.title : undefined;
+
+      if (searchWholeVault && allPages.length > 0) {
+        const keywords = text
+          .toLowerCase()
+          .split(/[\s,?!./]+/)
+          .filter((w) => w.length >= 2);
+        const scored = allPages
+          .filter((p) => !p.isTrashed)
+          .map((p) => {
+            const hay = `${p.title || ''} ${p.folder || ''} ${p.yamlMeta?.category || ''} ${p.content || ''}`.toLowerCase();
+            let score = 0;
+            for (const kw of keywords) {
+              if (hay.includes(kw)) score += (p.title || '').toLowerCase().includes(kw) ? 4 : 1;
+            }
+            if (page && p.id === page.id) score += 2;
+            return { page: p, score };
+          })
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 6);
+
+        const vaultSnippets = scored
+          .map(({ page: p }) => {
+            const meta = [p.folder ? `폴더: /${p.folder}` : '', p.yamlMeta?.category ? `분류: ${p.yamlMeta.category}` : '']
+              .filter(Boolean)
+              .join(' · ');
+            return `### [[${p.title || '제목 없음'}]]${meta ? ` (${meta})` : ''}\n${(p.content || '').slice(0, 1200)}`;
+          })
+          .join('\n\n---\n\n');
+
+        combinedContext = `[보관함 전체 관련 노트 (${scored.length}건) — 출처 노트 제목을 [[제목]] 형식으로 언급해 주세요]\n\n${vaultSnippets}`;
+        contextTitle = `전체 보관함 검색 (${allPages.filter((p) => !p.isTrashed).length}개 노트)`;
+      }
+
       const result = await storage.runAI({
         provider: activeProvider,
         prompt: text,
-        context: includePageContext && page ? page.content : undefined,
-        pageTitle: includePageContext && page ? page.title : undefined,
+        context: combinedContext,
+        pageTitle: contextTitle,
       });
 
       setMessages((prev) => [
@@ -269,18 +309,27 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)] px-0.5">
-          <label className="inline-flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includePageContext}
-              onChange={(e) => setIncludePageContext(e.target.checked)}
-              className="rounded accent-blue-500"
-            />
-            <span className="truncate max-w-[185px]">
-              현재 페이지 포함{page?.title ? ` (${page.title})` : ''}
-            </span>
-          </label>
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[11.5px] text-[var(--text-muted)] px-0.5">
+          <div className="flex items-center gap-2.5">
+            <label className="inline-flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includePageContext}
+                onChange={(e) => setIncludePageContext(e.target.checked)}
+                className="rounded accent-blue-500"
+              />
+              <span>현재 페이지</span>
+            </label>
+            <label className="inline-flex items-center gap-1 cursor-pointer text-violet-600 dark:text-violet-400 font-medium">
+              <input
+                type="checkbox"
+                checked={searchWholeVault}
+                onChange={(e) => setSearchWholeVault(e.target.checked)}
+                className="rounded accent-violet-500"
+              />
+              <span>전체 보관함 검색</span>
+            </label>
+          </div>
           <button
             type="button"
             onClick={onOpenSettings}

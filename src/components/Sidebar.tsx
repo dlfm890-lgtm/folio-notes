@@ -60,6 +60,7 @@ interface SidebarProps {
   onOpenFolderInExplorer: (relativePath: string) => void;
   onMovePageToFolder: (pageId: string, folderPath: string) => void;
   onCreatePage: (parentId: string | null, type?: 'page' | 'database', folder?: string) => void;
+  onOpenNewNote: (opts?: { tag?: string; folder?: string }) => void;
   onRenamePage: (pageId: string, newTitle: string) => void;
   onDuplicatePage: (page: PageDoc) => void;
   onToggleFavorite: (page: PageDoc) => void;
@@ -100,6 +101,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenFolderInExplorer,
   onMovePageToFolder,
   onCreatePage,
+  onOpenNewNote,
   onRenamePage,
   onDuplicatePage,
   onToggleFavorite,
@@ -791,6 +793,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           type="button"
+          onClick={() => onOpenNewNote()}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Plus size={14} />
+            분류별 새 노트 만들기
+          </span>
+          <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/15">종류/태그</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => onCreatePage(null, 'database')}
           className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
         >
@@ -956,6 +970,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
             {selectedTag && tagMap.get(selectedTag) && (
               <div className="mt-2 space-y-0.5 border-l-2 border-blue-500/40 pl-2 ml-1">
+                <button
+                  type="button"
+                  onClick={() => onOpenNewNote({ tag: selectedTag })}
+                  className="w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-[12px] text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 font-medium"
+                >
+                  <Plus size={12} />
+                  <span>#{selectedTag} 새 노트 추가</span>
+                </button>
                 {tagMap.get(selectedTag)!.map((p) => (
                   <div
                     key={`tag-${p.id}`}

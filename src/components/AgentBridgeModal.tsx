@@ -480,9 +480,13 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
               </button>
             </div>
             <p className="text-[12px] text-[var(--text-muted)]">
-              <code>folio_list_pages</code> · <code>folio_read_page</code> · <code>folio_create_page</code> ·{' '}
-              <code>folio_get_schedule</code> · <code>folio_add_schedule</code> 5개 도구를 버튼으로 바로 연동하거나 내보낼 수 있습니다.
+              외부 LLM이 Folio 전체를 제어할 수 있도록 <strong>18개 MCP 도구</strong>를 기본 제공합니다:
             </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] bg-[var(--bg-primary)] border border-[var(--border-subtle)] rounded-lg p-2.5">
+              <div><strong className="text-blue-500">노트·검색:</strong> list_pages, search_notes, read_page, create_page, update_page, append_to_page, delete_page</div>
+              <div><strong className="text-emerald-500">폴더·태그·링크:</strong> list_folders, create_folder, list_tags, get_backlinks, list_databases</div>
+              <div className="sm:col-span-2"><strong className="text-violet-500">일정·할일·데일리:</strong> get_daily_note, quick_capture, get_schedule, add_schedule, update_schedule, list_todos</div>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
