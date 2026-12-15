@@ -61,7 +61,7 @@ function buildWebStarterPages(): PageDoc[] {
       fileName: 'Folio 시작 가이드.md',
       createdAt: iso,
       updatedAt: iso,
-      content: `# 나만의 로컬 마크다운 노션, Folio에 오신 것을 환영합니다
+      content: `# 나만의 로컬 마크다운 워크스페이스, Folio에 오신 것을 환영합니다
 
 > [!NOTE] 💡 모든 노트는 내 Mac의 실제 \`.md\` 파일로 저장됩니다.
 

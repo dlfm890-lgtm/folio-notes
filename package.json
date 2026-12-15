@@ -1,7 +1,7 @@
 {
   "name": "folio-notes",
   "version": "1.0.0",
-  "description": "Personal local-first Markdown Notion-like desktop app for macOS",
+  "description": "Personal local-first Markdown block workspace desktop app for macOS",
   "main": "electron/main.cjs",
   "scripts": {
     "dev:vite": "vite",

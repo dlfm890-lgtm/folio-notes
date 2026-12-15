@@ -393,7 +393,7 @@ function seedStarterVault(vaultPath) {
         createdAt: iso,
         updatedAt: iso,
       },
-      content: `# 나만의 로컬 마크다운 노션, Folio에 오신 것을 환영합니다
+      content: `# 나만의 로컬 마크다운 워크스페이스, Folio에 오신 것을 환영합니다
 
 > [!NOTE] 💡 모든 노트는 내 Mac의 실제 \`.md\` 파일로 저장됩니다. 상단 우측의 **Finder** 버튼을 누르면 저장된 마크다운 파일과 \`_assets\` 이미지 폴더를 바로 확인할 수 있습니다.
 
