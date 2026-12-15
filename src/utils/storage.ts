@@ -460,6 +460,20 @@ export const storage = {
     });
   },
 
+  async importDocuments(): Promise<PageDoc[]> {
+    if (window.folio?.importDocuments) {
+      return window.folio.importDocuments();
+    }
+    return storage.importMarkdown();
+  },
+
+  async openAsset(relPath: string): Promise<boolean> {
+    if (window.folio?.openAsset) {
+      return window.folio.openAsset(relPath);
+    }
+    return false;
+  },
+
   async exportMarkdown(page: PageDoc, includeFrontmatter = false): Promise<string | false> {
     if (window.folio) {
       return window.folio.exportMarkdown({ page, includeFrontmatter });
@@ -563,6 +577,13 @@ export const storage = {
     } catch {
       return false;
     }
+  },
+
+  async setWindowPreset(preset: 'compact' | 'default' | 'wide' | 'maximize'): Promise<boolean> {
+    if (window.folio?.setWindowPreset) {
+      return window.folio.setWindowPreset(preset);
+    }
+    return false;
   },
 
   async setCloudFolderName(folderName: string): Promise<CloudStatus> {

@@ -59,6 +59,11 @@ let config = {
     port: 43120,
     token: '',
   },
+  windowBounds: {
+    width: 1380,
+    height: 860,
+    isMaximized: false,
+  },
 };
 
 let bridgeServer = null;
@@ -158,6 +163,11 @@ function loadConfig() {
           enabled: Boolean(parsed.bridge?.enabled),
           port: Number(parsed.bridge?.port) || 43120,
           token: parsed.bridge?.token || generateBridgeToken(),
+        },
+        windowBounds: {
+          width: Math.max(880, Number(parsed.windowBounds?.width) || 1380),
+          height: Math.max(560, Number(parsed.windowBounds?.height) || 860),
+          isMaximized: Boolean(parsed.windowBounds?.isMaximized),
         },
       };
     } else {
@@ -1583,9 +1593,12 @@ function createWindow() {
   const isMac = process.platform === 'darwin';
   const winIconPath = path.join(__dirname, '../build/icon.png');
 
+  const savedW = Math.max(880, Number(config.windowBounds?.width) || 1380);
+  const savedH = Math.max(560, Number(config.windowBounds?.height) || 860);
+
   mainWindow = new BrowserWindow({
-    width: 1380,
-    height: 860,
+    width: savedW,
+    height: savedH,
     minWidth: 880,
     minHeight: 560,
     title: 'Folio',
@@ -1601,6 +1614,30 @@ function createWindow() {
       sandbox: false,
     },
   });
+
+  if (config.windowBounds?.isMaximized) {
+    mainWindow.maximize();
+  }
+
+  let boundsSaveTimer = null;
+  const persistBounds = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const isMax = mainWindow.isMaximized();
+      const b = isMax ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+      config.windowBounds = {
+        width: Math.max(880, b.width),
+        height: Math.max(560, b.height),
+        isMaximized: isMax,
+      };
+      saveConfig();
+    }, 400);
+  };
+  mainWindow.on('resize', persistBounds);
+  mainWindow.on('maximize', persistBounds);
+  mainWindow.on('unmaximize', persistBounds);
 
   if (isDev) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
@@ -1733,6 +1770,7 @@ app.whenReady().then(() => {
   if (config.bridge?.enabled) {
     startAgentBridgeServer();
   }
+  setTimeout(() => checkDueRemindersOnStartup(), 4000);
 
   // Global Quick Capture shortcut (Option + Shift + N) anywhere on macOS
   try {
@@ -2217,6 +2255,25 @@ ipcMain.handle('app:openExternal', async (_e, url) => {
 
 ipcMain.handle('app:copyText', (_e, text) => {
   clipboard.writeText(String(text ?? ''));
+  return true;
+});
+
+ipcMain.handle('app:setWindowPreset', (_e, preset) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (preset === 'maximize') {
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+    return true;
+  }
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  const sizes = {
+    compact: [1040, 700],
+    default: [1380, 860],
+    wide: [1660, 980],
+  };
+  const [w, h] = sizes[preset] || sizes.default;
+  mainWindow.setSize(w, h, true);
+  mainWindow.center();
   return true;
 });
 
@@ -3515,3 +3572,202 @@ ipcMain.handle('bridge:openShortcuts', async () => {
   }
   return false;
 });
+
+
+// ================= DOCUMENT IMPORTER (.HWPX / .DOCX / .PDF) & DUE REMINDERS =================
+
+function unescapeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)));
+}
+
+async function extractHwpxMarkdown(filePath) {
+  const JSZip = require('jszip');
+  const buf = fs.readFileSync(filePath);
+  const zip = await JSZip.loadAsync(buf);
+  const sectionNames = Object.keys(zip.files)
+    .filter((name) => /^Contents\/section\d+\.xml$/i.test(name))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+  const paragraphs = [];
+  for (const secName of sectionNames) {
+    const xml = await zip.files[secName].async('string');
+    const pMatches = xml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [];
+    for (const pXml of pMatches) {
+      const tMatches = pXml.match(/<hp:t[^>]*>([\s\S]*?)<\/hp:t>/g) || [];
+      const line = tMatches
+        .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
+        .join('')
+        .trim();
+      if (line) paragraphs.push(line);
+    }
+  }
+  return paragraphs.join('\n\n');
+}
+
+async function extractDocxMarkdown(filePath) {
+  const JSZip = require('jszip');
+  const buf = fs.readFileSync(filePath);
+  const zip = await JSZip.loadAsync(buf);
+  const docEntry = zip.files['word/document.xml'];
+  if (!docEntry) return '';
+  const xml = await docEntry.async('string');
+  const pMatches = xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
+  const paragraphs = [];
+  for (const pXml of pMatches) {
+    const tMatches = pXml.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+    const text = tMatches
+      .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
+      .join('')
+      .trim();
+    if (!text) continue;
+    const styleMatch = pXml.match(/<w:pStyle\s+w:val="([^"]+)"/i);
+    const styleVal = (styleMatch?.[1] || '').toLowerCase();
+    if (styleVal.includes('heading1') || styleVal === '1' || styleVal === 'title') {
+      paragraphs.push(`# ${text}`);
+    } else if (styleVal.includes('heading2') || styleVal === '2') {
+      paragraphs.push(`## ${text}`);
+    } else if (styleVal.includes('heading3') || styleVal === '3') {
+      paragraphs.push(`### ${text}`);
+    } else {
+      paragraphs.push(text);
+    }
+  }
+  return paragraphs.join('\n\n');
+}
+
+async function extractPdfMarkdown(filePath) {
+  const pdfParse = require('pdf-parse');
+  const buf = fs.readFileSync(filePath);
+  const data = await pdfParse(buf);
+  const raw = String(data.text || '').replace(/\r\n/g, '\n');
+  // Normalize excessive blank lines while preserving paragraph breaks
+  return raw
+    .split(/\n{2,}/)
+    .map((p) => p.replace(/\n/g, ' ').replace(/\s{2,}/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+ipcMain.handle('vault:importDocuments', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '문서 가져오기 (.hwpx · .docx · .pdf · .md)',
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      { name: '문서 파일', extensions: ['hwpx', 'docx', 'pdf', 'md', 'markdown', 'txt'] },
+    ],
+  });
+  if (result.canceled || !result.filePaths.length) return [];
+
+  ensureVaultStructure(config.vaultPath, true);
+  const imported = [];
+
+  for (const srcPath of result.filePaths) {
+    try {
+      const ext = path.extname(srcPath).toLowerCase();
+      const baseName = path.basename(srcPath, ext);
+      const nowIso = new Date().toISOString();
+
+      let body = '';
+      let icon = '📄';
+      let category = '문서';
+      let attachRel = '';
+
+      if (ext === '.hwpx' || ext === '.docx' || ext === '.pdf') {
+        // Save original file into _assets/
+        const safeBase = sanitizeFilename(baseName).slice(0, 48);
+        const assetFile = `doc-${Date.now()}-${safeBase}${ext}`;
+        attachRel = `_assets/${assetFile}`;
+        fs.copyFileSync(srcPath, path.join(config.vaultPath, '_assets', assetFile));
+
+        if (ext === '.hwpx') {
+          icon = '📘';
+          category = '한글문서';
+          body = await extractHwpxMarkdown(srcPath);
+        } else if (ext === '.docx') {
+          icon = '📝';
+          category = '워드문서';
+          body = await extractDocxMarkdown(srcPath);
+        } else {
+          icon = '📕';
+          category = 'PDF논문';
+          body = await extractPdfMarkdown(srcPath);
+        }
+
+        const header = `> [!NOTE] 📎 원본 문서 첨부: [${path.basename(srcPath)}](${attachRel})\n\n#${category}\n\n`;
+        body = `${header}${body || '*(텍스트를 추출할 수 없는 이미지 기반 문서입니다. 위 첨부 링크를 클릭해 원본을 열어보세요.)*'}`;
+      } else {
+        const raw = fs.readFileSync(srcPath, 'utf-8');
+        const parsed = matter(raw);
+        body = parsed.content.replace(/^\n/, '');
+      }
+
+      const page = {
+        id: `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        title: baseName,
+        icon,
+        cover: null,
+        parentId: null,
+        order: Date.now(),
+        isFavorite: false,
+        isTrashed: false,
+        trashedAt: null,
+        type: 'page',
+        yamlMeta: { category, sourceFile: path.basename(srcPath) },
+        content: body,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const saved = savePageToDisk(page);
+      imported.push(saved);
+    } catch (err) {
+      console.error('Failed to import document:', srcPath, err);
+    }
+  }
+  return imported;
+});
+
+ipcMain.handle('vault:openAsset', async (_e, relPath) => {
+  if (!relPath) return false;
+  const clean = String(relPath).replace(/^folio-asset:\/\/local\//, '').replace(/^\/+/, '');
+  const fullPath = path.resolve(config.vaultPath, decodeURIComponent(clean));
+  const vaultRoot = path.resolve(config.vaultPath);
+  if (fullPath !== vaultRoot && !fullPath.startsWith(vaultRoot + path.sep)) return false;
+  if (!fs.existsSync(fullPath)) return false;
+  await shell.openPath(fullPath);
+  return true;
+});
+
+function checkDueRemindersOnStartup() {
+  try {
+    if (!Notification.isSupported()) return;
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const dueItems = getScheduledItems({ to: today, includeDone: false });
+    if (dueItems.length === 0) return;
+    const titles = dueItems
+      .slice(0, 3)
+      .map((i) => i.title)
+      .join(', ');
+    const more = dueItems.length > 3 ? ` 외 ${dueItems.length - 3}건` : '';
+    const notif = new Notification({
+      title: `📅 오늘 마감/지연 일정 ${dueItems.length}건`,
+      body: `${titles}${more}`,
+    });
+    notif.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+    notif.show();
+  } catch {
+    // ignore reminder notification errors
+  }
+}

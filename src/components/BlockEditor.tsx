@@ -1022,10 +1022,16 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
     return { total: todos.length, done, pct: Math.round((done / todos.length) * 100) };
   }, [blocks]);
 
-  const charCount = useMemo(
-    () => blocks.reduce((acc, b) => acc + (b.content || '').length, 0),
-    [blocks]
-  );
+  const { charCount, charNoSpaceCount, wordCount } = useMemo(() => {
+    const joined = blocks.map((b) => b.content || '').join(' ');
+    const chars = blocks.reduce((acc, b) => acc + (b.content || '').length, 0);
+    const noSpace = blocks.reduce(
+      (acc, b) => acc + (b.content || '').replace(/\s+/g, '').length,
+      0
+    );
+    const words = joined.trim() ? joined.trim().split(/\s+/).length : 0;
+    return { charCount: chars, charNoSpaceCount: noSpace, wordCount: words };
+  }, [blocks]);
 
   const visibleBlockEntries = useMemo(() => {
     // 1. Determine active zoom range (Workflowy-style Zoom-in)
@@ -1120,6 +1126,22 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
             title={`인라인 코드 (${fmtShortcut('Cmd+E')})`}
           >
             <Code size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => applyInlineFormat(formatBar.blockId, '==', '==', formatBar.start, formatBar.end)}
+            className="px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] text-[12px] font-semibold bg-amber-300/40 dark:bg-amber-400/25"
+            title="형광펜 강조 (==텍스트==)"
+          >
+            형광
+          </button>
+          <button
+            type="button"
+            onClick={() => applyInlineFormat(formatBar.blockId, '$', '$', formatBar.start, formatBar.end)}
+            className="px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] text-[12px] font-mono"
+            title="인라인 수식 ($수식$)"
+          >
+            $x$
           </button>
           <button
             type="button"
@@ -2014,10 +2036,16 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       {/* Subtle Personal Stats & Todo Progress */}
       {!compact && (
         <div className="mt-8 pt-3 border-t border-[var(--border-subtle)]/60 flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
-          <div className="flex items-center gap-3">
-            <span>{charCount.toLocaleString()}자</span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span>공백 포함 {charCount.toLocaleString()}자</span>
             <span>·</span>
-            <span>약 {Math.max(1, Math.ceil(charCount / 400))}분 읽기</span>
+            <span>공백 제외 {charNoSpaceCount.toLocaleString()}자</span>
+            <span>·</span>
+            <span>{wordCount.toLocaleString()}단어</span>
+            <span>·</span>
+            <span title="한국어 설교/발표 평균 속도(분당 약 330자) 기준">
+              🎙 예상 낭독 약 {Math.max(1, Math.ceil(charNoSpaceCount / 330))}분
+            </span>
           </div>
           {todoStats && (
             <div className="flex items-center gap-2">

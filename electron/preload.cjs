@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('folio', {
   saveAudioBuffer: (payload) => ipcRenderer.invoke('vault:saveAudioBuffer', payload),
   pickImage: () => ipcRenderer.invoke('vault:pickImage'),
   importMarkdown: () => ipcRenderer.invoke('vault:importMarkdown'),
+  importDocuments: () => ipcRenderer.invoke('vault:importDocuments'),
+  openAsset: (relPath) => ipcRenderer.invoke('vault:openAsset', relPath),
   exportMarkdown: (payload) => ipcRenderer.invoke('vault:exportMarkdown', payload),
   setTheme: (theme) => ipcRenderer.invoke('app:setTheme', theme),
   // AI & Voice Dictation
@@ -29,6 +31,7 @@ contextBridge.exposeInMainWorld('folio', {
   testAI: (payload) => ipcRenderer.invoke('ai:test', payload),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   copyText: (text) => ipcRenderer.invoke('app:copyText', text),
+  setWindowPreset: (preset) => ipcRenderer.invoke('app:setWindowPreset', preset),
   // Cloud Sync, History, PDF, Quick Capture
   getCloudStatus: () => ipcRenderer.invoke('cloud:getStatus'),
   setCloudFolderName: (folderName) => ipcRenderer.invoke('cloud:setFolderName', folderName),

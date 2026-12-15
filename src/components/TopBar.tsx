@@ -20,9 +20,12 @@ import {
   Columns2,
   Maximize2,
   Search,
+  Network,
+  BookOpen,
 } from 'lucide-react';
 import { PageDoc, PageFontStyle } from '../types';
 import { fmtShortcut, isWindowsPlatform } from '../utils/platform';
+import { storage } from '../utils/storage';
 
 interface TopBarProps {
   sidebarOpen: boolean;
@@ -36,6 +39,11 @@ interface TopBarProps {
   focusMode: boolean;
   onToggleFocusMode: () => void;
   onOpenFind: () => void;
+  mindMapOpen: boolean;
+  onToggleMindMap: () => void;
+  onOpenReaderMode: () => void;
+  uiFontScale: number;
+  onChangeUiFontScale: (scale: number) => void;
   page: PageDoc | null;
   breadcrumbs: PageDoc[];
   onSelectPage: (id: string) => void;
@@ -68,6 +76,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   focusMode,
   onToggleFocusMode,
   onOpenFind,
+  mindMapOpen,
+  onToggleMindMap,
+  onOpenReaderMode,
+  uiFontScale,
+  onChangeUiFontScale,
   page,
   breadcrumbs,
   onSelectPage,
@@ -267,6 +280,30 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <button
             type="button"
+            onClick={onToggleMindMap}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[12px] transition-colors ${
+              mindMapOpen
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-medium'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="마인드맵 보기 (제목·목록 자동 시각화)"
+          >
+            <Network size={14} />
+            <span className="hidden xl:inline">마인드맵</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenReaderMode}
+            className="flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            title="설교 · 발표 큰 글씨 낭독 모드"
+          >
+            <BookOpen size={14} />
+            <span className="hidden xl:inline">낭독</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleRawMarkdown}
             className={`flex items-center gap-1 px-2 py-1 rounded-md text-[12px] transition-colors ${
               showRawMarkdown
@@ -331,6 +368,58 @@ export const TopBar: React.FC<TopBarProps> = ({
                           >
                             <div className="text-[15px] leading-tight">가Ag</div>
                             <div className="text-[11px] mt-0.5">{f.label}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                      <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                        글자 크기 ({Math.round(uiFontScale * 100)}%)
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {[
+                          { label: '작게', val: 0.9 },
+                          { label: '보통', val: 1 },
+                          { label: '크게', val: 1.12 },
+                          { label: '특대', val: 1.24 },
+                        ].map((opt) => (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => onChangeUiFontScale(opt.val)}
+                            className={`py-1 rounded-md border text-[11.5px] transition-colors ${
+                              Math.abs(uiFontScale - opt.val) < 0.02
+                                ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold'
+                                : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                      <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                        창 크기 프리셋
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            { label: '작게', id: 'compact' },
+                            { label: '보통', id: 'default' },
+                            { label: '넓게', id: 'wide' },
+                            { label: '최대화', id: 'maximize' },
+                          ] as const
+                        ).map((w) => (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() => storage.setWindowPreset(w.id)}
+                            className="py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px]"
+                          >
+                            {w.label}
                           </button>
                         ))}
                       </div>

@@ -1,4 +1,6 @@
 import React from 'react';
+import katex from 'katex';
+import { storage } from '../utils/storage';
 
 interface InlineMarkdownProps {
   text: string;
@@ -7,8 +9,9 @@ interface InlineMarkdownProps {
 }
 
 /**
- * Pure React inline markdown parser (no dangerouslySetInnerHTML).
- * Supports `code`, **bold**, *italic*, ~~strikethrough~~, [label](url), and [[Wiki Link]].
+ * Rich inline markdown parser.
+ * Supports $$display math$$, $inline math$, ==highlight==, `code`, **bold**,
+ * *italic*, ~~strikethrough~~, [label](url or _assets/...), and [[Wiki Link]].
  */
 export const InlineMarkdown: React.FC<InlineMarkdownProps> = ({
   text,
@@ -19,13 +22,25 @@ export const InlineMarkdown: React.FC<InlineMarkdownProps> = ({
   return <span className={className}>{tokens}</span>;
 };
 
+function renderMathHtml(expr: string, displayMode: boolean): string {
+  try {
+    return katex.renderToString(expr.trim(), {
+      displayMode,
+      throwOnError: false,
+      strict: false,
+    });
+  } catch {
+    return expr;
+  }
+}
+
 function parseInline(
   input: string,
   onClickWikiLink?: (pageTitle: string) => void
 ): React.ReactNode[] {
   if (!input) return [];
   const regex =
-    /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*]+\*|\[\[([^\]]+)\]\]|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
+    /(\$\$[^$]+\$\$|\$[^$\n]+\$|`[^`]+`|==[^=]+==|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*]+\*|\[\[([^\]]+)\]\]|\[([^\]]+)\]\((https?:\/\/[^\s)]+|_assets\/[^\s)]+)\))/g;
 
   const nodes: React.ReactNode[] = [];
   let lastIndex = 0;
@@ -38,11 +53,38 @@ function parseInline(
     }
 
     const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
+    if (token.startsWith('$$') && token.endsWith('$$')) {
+      const html = renderMathHtml(token.slice(2, -2), true);
+      nodes.push(
+        <span
+          key={key++}
+          className="block my-2 overflow-x-auto"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      );
+    } else if (token.startsWith('$') && token.endsWith('$')) {
+      const html = renderMathHtml(token.slice(1, -1), false);
+      nodes.push(
+        <span
+          key={key++}
+          className="inline-block align-middle mx-0.5"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
       nodes.push(
         <code key={key++} className="inline-md-code">
           {token.slice(1, -1)}
         </code>
+      );
+    } else if (token.startsWith('==') && token.endsWith('==')) {
+      nodes.push(
+        <mark
+          key={key++}
+          className="px-1 py-0.2 rounded bg-amber-300/60 dark:bg-amber-400/30 text-inherit"
+        >
+          {parseInline(token.slice(2, -2), onClickWikiLink)}
+        </mark>
       );
     } else if (token.startsWith('**') && token.endsWith('**')) {
       nodes.push(
@@ -79,18 +121,36 @@ function parseInline(
         </button>
       );
     } else if (match[3] && match[4]) {
-      nodes.push(
-        <a
-          key={key++}
-          href={match[4]}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => e.stopPropagation()}
-          className="text-blue-600 dark:text-blue-400 underline decoration-blue-500/40 underline-offset-2 hover:decoration-blue-500"
-        >
-          {match[3]}
-        </a>
-      );
+      const href = match[4];
+      if (href.startsWith('_assets/')) {
+        nodes.push(
+          <button
+            key={key++}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              storage.openAsset(href);
+            }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 border border-emerald-500/25 font-medium text-[0.92em]"
+            title="클릭하여 원본 파일 열기"
+          >
+            📎 {match[3]}
+          </button>
+        );
+      } else {
+        nodes.push(
+          <a
+            key={key++}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="text-blue-600 dark:text-blue-400 underline decoration-blue-500/40 underline-offset-2 hover:decoration-blue-500"
+          >
+            {match[3]}
+          </a>
+        );
+      }
     } else {
       nodes.push(token);
     }

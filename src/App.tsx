@@ -23,6 +23,11 @@ import { OnboardingModal } from './components/OnboardingModal';
 import { UpdateModal } from './components/UpdateModal';
 import { NewNoteModal, CreateCategorizedNotePayload } from './components/NewNoteModal';
 import { FindReplaceBar } from './components/FindReplaceBar';
+import { MindMapView } from './components/MindMapView';
+import { HomeDashboard } from './components/HomeDashboard';
+import { ReaderModeModal } from './components/ReaderModeModal';
+
+const UI_FONT_SCALE_KEY = 'folio_ui_font_scale_v1';
 
 const ONBOARDING_STORAGE_KEY = 'folio_onboarding_seen_v1';
 
@@ -43,6 +48,18 @@ export const App: React.FC = () => {
   const [splitPageId, setSplitPageId] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
+  const [homeOpen, setHomeOpen] = useState(false);
+  const [mindMapOpen, setMindMapOpen] = useState(false);
+  const [readerOpen, setReaderOpen] = useState(false);
+  const [uiFontScale, setUiFontScale] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem(UI_FONT_SCALE_KEY) || '1');
+      if (!Number.isNaN(saved) && saved >= 0.85 && saved <= 1.35) return saved;
+    } catch {
+      // ignore
+    }
+    return 1;
+  });
   const [vaultInfo, setVaultInfo] = useState<VaultInfo>({
     vaultPath: '',
     vaultName: 'FolioVault',
@@ -276,6 +293,15 @@ export const App: React.FC = () => {
     }
   }, [isDark, themeMode]);
 
+  useEffect(() => {
+    (document.documentElement.style as any).zoom = String(uiFontScale);
+    try {
+      localStorage.setItem(UI_FONT_SCALE_KEY, String(uiFontScale));
+    } catch {
+      // ignore
+    }
+  }, [uiFontScale]);
+
   const handleSelectTheme = useCallback((next: ThemeMode) => {
     setThemeMode(next);
     storage.setTheme(next);
@@ -308,7 +334,7 @@ export const App: React.FC = () => {
           setSaveStatus('saved');
         }
       }
-    }, 260);
+    }, 600);
 
     saveTimersRef.current.set(pageToSave.id, timer);
   }, []);
@@ -529,11 +555,13 @@ export const App: React.FC = () => {
   );
 
   const handleImportMarkdown = useCallback(async () => {
-    const imported = await storage.importMarkdown();
+    const imported = await storage.importDocuments();
     if (imported.length > 0) {
       setPages((prev) => [...prev, ...imported]);
       setActivePageId(imported[0].id);
-      showToast(`${imported.length}개의 마크다운 파일을 불러왔습니다.`);
+      setHomeOpen(false);
+      setMindMapOpen(false);
+      showToast(`${imported.length}개의 문서를 마크다운 노트로 불러왔습니다.`);
     }
   }, [showToast]);
 
@@ -689,6 +717,8 @@ export const App: React.FC = () => {
   // Keep tabs & navigation history synchronized with activePageId
   const navigateToPage = useCallback((id: string, recordHistory = true) => {
     setActivePageId(id);
+    setHomeOpen(false);
+    setMindMapOpen(false);
     setShowRawMarkdown(false);
     setOpenTabIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     if (recordHistory) {
@@ -1189,6 +1219,8 @@ export const App: React.FC = () => {
           onResizeStart={handleResizeStart}
           onSelectPage={(id) => navigateToPage(id)}
           onOpenDailyNote={handleOpenDailyNote}
+          onOpenHome={() => setHomeOpen(true)}
+          homeActive={homeOpen}
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenCloudSync={() => setCloudOpen(true)}
           onPullCloud={handlePullCloud}
@@ -1278,6 +1310,15 @@ export const App: React.FC = () => {
             focusMode={focusMode}
             onToggleFocusMode={() => setFocusMode((v) => !v)}
             onOpenFind={() => setFindOpen((v) => !v)}
+            mindMapOpen={mindMapOpen}
+            onToggleMindMap={() => {
+              setHomeOpen(false);
+              setShowRawMarkdown(false);
+              setMindMapOpen((v) => !v);
+            }}
+            onOpenReaderMode={() => setReaderOpen(true)}
+            uiFontScale={uiFontScale}
+            onChangeUiFontScale={setUiFontScale}
             page={activePage}
             breadcrumbs={breadcrumbs}
             onSelectPage={(id) => navigateToPage(id)}
@@ -1361,7 +1402,18 @@ export const App: React.FC = () => {
 
         <div className="flex-1 flex min-h-0 overflow-hidden">
         <main className="flex-1 overflow-y-auto min-w-0">
-          {!activePage ? (
+          {homeOpen ? (
+            <HomeDashboard
+              pages={pages}
+              onSelectPage={(id) => navigateToPage(id)}
+              onOpenNewNote={() => setNewNoteModal({ open: true })}
+              onImportDocuments={handleImportMarkdown}
+              onOpenDailyNote={() => {
+                setHomeOpen(false);
+                handleOpenDailyNote();
+              }}
+            />
+          ) : !activePage ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-6">
               <div className="text-5xl mb-4">✨</div>
               <h2 className="text-xl font-semibold mb-1.5">열려 있는 페이지가 없습니다</h2>
@@ -1385,6 +1437,11 @@ export const App: React.FC = () => {
                 </button>
               </div>
             </div>
+          ) : mindMapOpen ? (
+            <MindMapView
+              page={activePage}
+              onExitMindMap={() => setMindMapOpen(false)}
+            />
           ) : showRawMarkdown ? (
             <MarkdownSourceView
               page={activePage}
@@ -1669,7 +1726,18 @@ export const App: React.FC = () => {
         initialTag={newNoteModal.tag}
         initialFolder={newNoteModal.folder}
         onClose={() => setNewNoteModal({ open: false })}
-        onCreate={handleCreateCategorizedNote}
+        onCreate={(payload) => {
+          setHomeOpen(false);
+          setMindMapOpen(false);
+          handleCreateCategorizedNote(payload);
+        }}
+      />
+
+      {/* Sermon / Presentation Large-Text Reader Mode */}
+      <ReaderModeModal
+        open={readerOpen}
+        page={activePage}
+        onClose={() => setReaderOpen(false)}
       />
 
       {/* External AI Agent & Calendar (.ics) Bridge Modal */}

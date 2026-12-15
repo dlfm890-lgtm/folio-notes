@@ -35,6 +35,7 @@ import {
   Tag,
   ArrowUp,
   ArrowDown,
+  Home,
 } from 'lucide-react';
 import { CloudStatus, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from '../types';
 import { THEME_PRESETS } from '../constants/presets';
@@ -52,6 +53,8 @@ interface SidebarProps {
   onResizeStart: (e: React.MouseEvent) => void;
   onSelectPage: (id: string) => void;
   onOpenDailyNote: () => void;
+  onOpenHome: () => void;
+  homeActive: boolean;
   onOpenQuickCapture: () => void;
   onOpenCloudSync: () => void;
   onPullCloud: () => void;
@@ -99,6 +102,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onResizeStart,
   onSelectPage,
   onOpenDailyNote,
+  onOpenHome,
+  homeActive,
   onOpenQuickCapture,
   onOpenCloudSync,
   onPullCloud,
@@ -975,6 +980,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="px-2 pb-2 space-y-0.5">
         <button
           type="button"
+          onClick={onOpenHome}
+          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] transition-colors ${
+            homeActive
+              ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+              : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Home size={14} className="text-blue-500" />
+            홈 대시보드
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={onOpenSearch}
           className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
         >
@@ -1042,9 +1062,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           onClick={onImportMarkdown}
           className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+          title="한글(.hwpx), 워드(.docx), PDF 논문(.pdf), 마크다운(.md) 파일을 불러와 노트로 변환합니다"
         >
-          <Upload size={14} />
-          마크다운(.md) 불러오기
+          <Upload size={14} className="text-indigo-500" />
+          문서 가져오기 (.hwpx·.docx·.pdf)
         </button>
 
         <button

@@ -275,6 +275,8 @@ export interface FolioBridge {
   saveAudioBuffer: (payload: { base64: string; ext: string; label?: string }) => Promise<{ relativePath: string; url: string }>;
   pickImage: () => Promise<{ relativePath: string; url: string } | null>;
   importMarkdown: () => Promise<PageDoc[]>;
+  importDocuments: () => Promise<PageDoc[]>;
+  openAsset: (relPath: string) => Promise<boolean>;
   exportMarkdown: (payload: { page: PageDoc; includeFrontmatter: boolean }) => Promise<string | false>;
   setTheme: (theme: ThemeMode) => Promise<boolean>;
   getAISettings: () => Promise<AISettings>;
@@ -289,6 +291,7 @@ export interface FolioBridge {
   }>;
   openExternal: (url: string) => Promise<boolean>;
   copyText: (text: string) => Promise<boolean>;
+  setWindowPreset: (preset: 'compact' | 'default' | 'wide' | 'maximize') => Promise<boolean>;
   getCloudStatus: () => Promise<CloudStatus>;
   setCloudFolderName: (folderName: string) => Promise<CloudStatus>;
   connectCloudDrive: (payload: { targetPath: string; copyExisting?: boolean }) => Promise<{
