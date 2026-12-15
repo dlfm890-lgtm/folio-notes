@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('folio', {
   getCloudStatus: () => ipcRenderer.invoke('cloud:getStatus'),
   connectCloudDrive: (payload) => ipcRenderer.invoke('cloud:connectDrive', payload),
   syncGit: (payload) => ipcRenderer.invoke('cloud:syncGit', payload),
+  reloadVault: () => ipcRenderer.invoke('vault:reload'),
   listHistory: (pageId) => ipcRenderer.invoke('history:list', pageId),
   saveHistoryNow: (page) => ipcRenderer.invoke('history:saveNow', page),
   exportPDF: (payload) => ipcRenderer.invoke('vault:exportPDF', payload),

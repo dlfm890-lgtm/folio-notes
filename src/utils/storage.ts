@@ -552,11 +552,23 @@ export const storage = {
     throw new Error('클라우드 드라이브 연동은 데스크톱 앱에서 사용할 수 있습니다.');
   },
 
-  async syncGit(remoteUrl?: string) {
+  async syncGit(remoteUrl?: string, mode: 'sync' | 'pull' = 'sync') {
     if (window.folio) {
-      return window.folio.syncGit({ remoteUrl });
+      return window.folio.syncGit({ remoteUrl, mode });
     }
     throw new Error('Git 동기화는 데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async reloadVault() {
+    if (window.folio?.reloadVault) {
+      return window.folio.reloadVault();
+    }
+    const [pages, folders, cloudStatus] = await Promise.all([
+      storage.listPages(),
+      storage.listFolders(),
+      storage.getCloudStatus(),
+    ]);
+    return { pages, folders, cloudStatus };
   },
 
   async listHistory(pageId: string): Promise<HistorySnapshot[]> {

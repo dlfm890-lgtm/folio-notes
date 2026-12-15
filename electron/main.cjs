@@ -183,15 +183,55 @@ function saveConfig() {
   }
 }
 
-function ensureVaultStructure(vaultPath) {
+function hasAnyMarkdownFile(dirPath) {
+  if (!fs.existsSync(dirPath)) return false;
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name === '_assets' || entry.name === 'node_modules') {
+        continue;
+      }
+      if (entry.isFile() && entry.name.endsWith('.md')) return true;
+      if (entry.isDirectory()) {
+        if (hasAnyMarkdownFile(path.join(dirPath, entry.name))) return true;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+function countMarkdownFiles(dirPath) {
+  if (!fs.existsSync(dirPath)) return 0;
+  let count = 0;
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name === '_assets' || entry.name === 'node_modules') {
+        continue;
+      }
+      if (entry.isFile() && entry.name.endsWith('.md')) count += 1;
+      else if (entry.isDirectory()) count += countMarkdownFiles(path.join(dirPath, entry.name));
+    }
+  } catch {
+    // ignore
+  }
+  return count;
+}
+
+function ensureVaultStructure(vaultPath, skipSeed = false) {
   fs.mkdirSync(vaultPath, { recursive: true });
   fs.mkdirSync(path.join(vaultPath, '_assets'), { recursive: true });
   fs.mkdirSync(path.join(vaultPath, '.trash'), { recursive: true });
   fs.mkdirSync(path.join(vaultPath, '.history'), { recursive: true });
 
-  const existing = fs.readdirSync(vaultPath).filter((f) => f.endsWith('.md'));
-  const trashExisting = fs.readdirSync(path.join(vaultPath, '.trash')).filter((f) => f.endsWith('.md'));
-  if (existing.length === 0 && trashExisting.length === 0) {
+  if (skipSeed) return;
+  const hasNotes = hasAnyMarkdownFile(vaultPath);
+  const trashExisting = fs.existsSync(path.join(vaultPath, '.trash'))
+    ? fs.readdirSync(path.join(vaultPath, '.trash')).filter((f) => f.endsWith('.md'))
+    : [];
+  if (!hasNotes && trashExisting.length === 0) {
     seedStarterVault(vaultPath);
   }
 }
@@ -207,25 +247,33 @@ function detectCloudDrives() {
     const letters = 'DEFGHIJKLMNOPQRSTUVWXYZ';
     for (const drive of letters) {
       const root = `${drive}:\\`;
-      if (!fs.existsSync(root)) continue;
-      for (const subName of ['내 드라이브', 'My Drive']) {
-        const myDrivePath = path.join(root, subName);
-        if (fs.existsSync(myDrivePath)) {
-          googleDrives.push({
-            account: `Google Drive (${drive}:)`,
-            rootPath: myDrivePath,
-            vaultTargetPath: path.join(myDrivePath, 'FolioVault'),
-          });
-          break;
+      try {
+        if (!fs.existsSync(root)) continue;
+        for (const subName of ['내 드라이브', 'My Drive']) {
+          const myDrivePath = path.join(root, subName);
+          if (fs.existsSync(myDrivePath)) {
+            const vaultTargetPath = path.join(myDrivePath, 'FolioVault');
+            googleDrives.push({
+              account: `Google Drive (${drive}:)`,
+              rootPath: myDrivePath,
+              vaultTargetPath,
+              existingNoteCount: countMarkdownFiles(vaultTargetPath),
+            });
+            break;
+          }
         }
+      } catch {
+        // ignore inaccessible drive letters
       }
     }
     const userGDrive = path.join(home, 'Google Drive');
     if (googleDrives.length === 0 && fs.existsSync(userGDrive)) {
+      const vaultTargetPath = path.join(userGDrive, 'FolioVault');
       googleDrives.push({
         account: 'Google Drive',
         rootPath: userGDrive,
-        vaultTargetPath: path.join(userGDrive, 'FolioVault'),
+        vaultTargetPath,
+        existingNoteCount: countMarkdownFiles(vaultTargetPath),
       });
     }
   } else {
@@ -236,7 +284,6 @@ function detectCloudDrives() {
         for (const entry of entries) {
           if (!entry.isDirectory()) continue;
           if (!entry.name.startsWith('GoogleDrive-')) continue;
-          if (entry.name.includes('(')) continue;
 
           const baseDir = path.join(cloudStorageDir, entry.name);
           const account = entry.name.replace(/^GoogleDrive-/, '');
@@ -256,10 +303,12 @@ function detectCloudDrives() {
           }
 
           if (myDrivePath) {
+            const vaultTargetPath = path.join(myDrivePath, 'FolioVault');
             googleDrives.push({
               account,
               rootPath: myDrivePath,
-              vaultTargetPath: path.join(myDrivePath, 'FolioVault'),
+              vaultTargetPath,
+              existingNoteCount: countMarkdownFiles(vaultTargetPath),
             });
           }
         }
@@ -269,17 +318,72 @@ function detectCloudDrives() {
     }
   }
 
-  const icloudRoot =
-    process.platform === 'win32'
-      ? path.join(home, 'iCloudDrive')
-      : path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
-
-  const icloud = fs.existsSync(icloudRoot)
-    ? {
-        rootPath: icloudRoot,
-        vaultTargetPath: path.join(icloudRoot, 'FolioVault'),
+  // Detect iCloud Drive
+  let icloudRoot = null;
+  if (process.platform === 'win32') {
+    for (const candidate of [path.join(home, 'iCloudDrive'), path.join(home, 'iCloud Drive')]) {
+      if (fs.existsSync(candidate)) {
+        icloudRoot = candidate;
+        break;
       }
+    }
+  } else {
+    const macIcloud = path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
+    if (fs.existsSync(macIcloud)) icloudRoot = macIcloud;
+  }
+
+  const icloud = icloudRoot
+    ? (() => {
+        const vaultTargetPath = path.join(icloudRoot, 'FolioVault');
+        return {
+          rootPath: icloudRoot,
+          vaultTargetPath,
+          existingNoteCount: countMarkdownFiles(vaultTargetPath),
+        };
+      })()
     : null;
+
+  // Detect OneDrive (Windows & macOS)
+  let onedrive = null;
+  if (process.platform === 'win32') {
+    const odCandidates = [
+      process.env.OneDrive,
+      process.env.OneDriveConsumer,
+      process.env.OneDriveCommercial,
+      path.join(home, 'OneDrive'),
+    ].filter(Boolean);
+    for (const odRoot of odCandidates) {
+      if (fs.existsSync(odRoot)) {
+        const vaultTargetPath = path.join(odRoot, 'FolioVault');
+        onedrive = {
+          rootPath: odRoot,
+          vaultTargetPath,
+          existingNoteCount: countMarkdownFiles(vaultTargetPath),
+        };
+        break;
+      }
+    }
+  } else {
+    const cloudStorageDir = path.join(home, 'Library', 'CloudStorage');
+    if (fs.existsSync(cloudStorageDir)) {
+      try {
+        const odEntry = fs
+          .readdirSync(cloudStorageDir, { withFileTypes: true })
+          .find((e) => e.isDirectory() && e.name.startsWith('OneDrive-'));
+        if (odEntry) {
+          const odRoot = path.join(cloudStorageDir, odEntry.name);
+          const vaultTargetPath = path.join(odRoot, 'FolioVault');
+          onedrive = {
+            rootPath: odRoot,
+            vaultTargetPath,
+            existingNoteCount: countMarkdownFiles(vaultTargetPath),
+          };
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   const localDefault = path.join(app.getPath('documents'), 'FolioVault');
 
@@ -294,9 +398,12 @@ function detectCloudDrives() {
     activeProvider = 'google';
   } else if (
     normVault.includes('com~apple~clouddocs') ||
-    normVault.includes('iclouddrive')
+    normVault.includes('iclouddrive') ||
+    normVault.includes('icloud drive')
   ) {
     activeProvider = 'icloud';
+  } else if (normVault.includes('onedrive')) {
+    activeProvider = 'onedrive';
   }
 
   return {
@@ -304,6 +411,7 @@ function detectCloudDrives() {
     currentVaultPath: config.vaultPath,
     googleDrives,
     icloud,
+    onedrive,
     localDefault,
     gitAvailable: Boolean(findBinary('git')),
     gitRemote: config.cloud?.gitRemote || '',
@@ -311,29 +419,40 @@ function detectCloudDrives() {
   };
 }
 
-function copyDirectoryMerge(srcDir, destDir) {
+const SKIP_MERGE_EXTS = new Set(['.gdoc', '.gsheet', '.gslides', '.icloud', '.tmp']);
+const SKIP_MERGE_NAMES = new Set(['.git', '.DS_Store', 'desktop.ini', 'Thumbs.db', '.history']);
+
+function copyDirectoryMerge(srcDir, destDir, overwriteExisting = false) {
   if (!fs.existsSync(srcDir) || path.resolve(srcDir) === path.resolve(destDir)) return;
   fs.mkdirSync(destDir, { recursive: true });
-  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  let entries = [];
+  try {
+    entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
   for (const entry of entries) {
-    if (entry.name === '.git' || entry.name === '.DS_Store') continue;
+    if (SKIP_MERGE_NAMES.has(entry.name)) continue;
+    const ext = path.extname(entry.name).toLowerCase();
+    if (SKIP_MERGE_EXTS.has(ext)) continue;
     const src = path.join(srcDir, entry.name);
     const dest = path.join(destDir, entry.name);
-    if (entry.isDirectory()) {
-      copyDirectoryMerge(src, dest);
-    } else if (entry.isFile()) {
-      // Copy if missing or if source is newer
-      let shouldCopy = !fs.existsSync(dest);
-      if (!shouldCopy) {
-        try {
-          shouldCopy = fs.statSync(src).mtimeMs > fs.statSync(dest).mtimeMs;
-        } catch {
-          shouldCopy = false;
+    try {
+      if (entry.isDirectory()) {
+        copyDirectoryMerge(src, dest, overwriteExisting);
+      } else if (entry.isFile()) {
+        const destExists = fs.existsSync(dest);
+        if (!destExists) {
+          fs.copyFileSync(src, dest);
+        } else if (overwriteExisting) {
+          if (fs.statSync(src).mtimeMs > fs.statSync(dest).mtimeMs) {
+            fs.copyFileSync(src, dest);
+          }
         }
       }
-      if (shouldCopy) {
-        fs.copyFileSync(src, dest);
-      }
+    } catch (err) {
+      // Skip locked or cloud-placeholder files instead of aborting vault switch
+      console.error('Skipped file during vault merge:', src, err?.message);
     }
   }
 }
@@ -1958,11 +2077,19 @@ ipcMain.handle('cloud:connectDrive', async (_e, { targetPath, copyExisting = tru
   if (!targetPath) throw new Error('대상 폴더 경로가 올바르지 않습니다.');
   const prevPath = config.vaultPath;
   fs.mkdirSync(targetPath, { recursive: true });
-  if (copyExisting && prevPath && fs.existsSync(prevPath) && path.resolve(prevPath) !== path.resolve(targetPath)) {
-    copyDirectoryMerge(prevPath, targetPath);
+  const targetAlreadyHasNotes = hasAnyMarkdownFile(targetPath);
+
+  if (
+    copyExisting &&
+    prevPath &&
+    fs.existsSync(prevPath) &&
+    path.resolve(prevPath) !== path.resolve(targetPath)
+  ) {
+    // Never overwrite existing cloud notes when merging from another computer
+    copyDirectoryMerge(prevPath, targetPath, !targetAlreadyHasNotes);
   }
   config.vaultPath = targetPath;
-  ensureVaultStructure(config.vaultPath);
+  ensureVaultStructure(config.vaultPath, targetAlreadyHasNotes);
   saveConfig();
   startVaultWatcher();
   return {
@@ -1971,10 +2098,71 @@ ipcMain.handle('cloud:connectDrive', async (_e, { targetPath, copyExisting = tru
     cloudStatus: detectCloudDrives(),
     pages: listAllPages(),
     folders: listAllFolders(),
+    loadedExistingCount: targetAlreadyHasNotes ? countMarkdownFiles(targetPath) : 0,
   };
 });
 
-ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl }) => {
+async function ensureGitIdentity(cwd) {
+  try {
+    const name = await runGit(['config', 'user.name'], cwd);
+    if (!name) throw new Error('empty');
+  } catch {
+    await runGit(['config', 'user.name', 'Folio User'], cwd);
+  }
+  try {
+    const email = await runGit(['config', 'user.email'], cwd);
+    if (!email) throw new Error('empty');
+  } catch {
+    await runGit(['config', 'user.email', 'folio@local.invalid'], cwd);
+  }
+}
+
+async function detectRemoteBranch(cwd) {
+  for (const branch of ['main', 'master']) {
+    try {
+      await runGit(['rev-parse', '--verify', `refs/remotes/origin/${branch}`], cwd);
+      return branch;
+    } catch {
+      // try next
+    }
+  }
+  try {
+    const refs = await runGit(['for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin/'], cwd);
+    const first = refs
+      .split('\n')
+      .map((s) => s.trim())
+      .find((s) => s && s !== 'origin/HEAD');
+    if (first) return first.replace(/^origin\//, '');
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+const STARTER_FILENAMES = new Set([
+  'Folio 시작 가이드.md',
+  '빠른 메모 & 아이디어.md',
+  '개인 프로젝트 & 할 일.md',
+  '주간 독서 노트 정리.md',
+  '운동 루틴 계획 세우기.md',
+  '여행 체크리스트 작성.md',
+  '개인 지식 보관함 세팅.md',
+]);
+
+function isOnlyStarterVault(dirPath) {
+  if (!fs.existsSync(dirPath)) return true;
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  for (const e of entries) {
+    if (e.name.startsWith('.') || e.name === '_assets') continue;
+    if (e.isDirectory()) return false;
+    if (e.isFile() && e.name.endsWith('.md') && !STARTER_FILENAMES.has(e.name.normalize('NFC'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl, mode = 'sync' }) => {
   const cwd = config.vaultPath;
   const trimmedUrl = (remoteUrl ?? config.cloud?.gitRemote ?? '').trim();
   if (trimmedUrl) {
@@ -1982,13 +2170,18 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl }) => {
     saveConfig();
   }
 
-  if (!fs.existsSync(path.join(cwd, '.git'))) {
+  const isFreshGitRepo = !fs.existsSync(path.join(cwd, '.git'));
+  const localOnlyStarter = isOnlyStarterVault(cwd);
+
+  if (isFreshGitRepo) {
     await runGit(['init'], cwd);
     const gitignorePath = path.join(cwd, '.gitignore');
     if (!fs.existsSync(gitignorePath)) {
       fs.writeFileSync(gitignorePath, '.DS_Store\n.history/\n', 'utf-8');
     }
   }
+
+  await ensureGitIdentity(cwd);
 
   if (trimmedUrl) {
     try {
@@ -1998,13 +2191,71 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl }) => {
     }
   }
 
+  // Pull-only or first-time connect on another computer: fetch remote first!
+  if (trimmedUrl && (mode === 'pull' || isFreshGitRepo)) {
+    try {
+      await runGit(['fetch', 'origin'], cwd);
+    } catch (err) {
+      throw new Error(`원격 저장소 연결 실패 (URL 또는 로그인/권한을 확인하세요): ${err.message}`);
+    }
+
+    const remoteBranch = await detectRemoteBranch(cwd);
+    if (remoteBranch) {
+      lastSelfWriteAt = Date.now();
+      if (mode === 'pull' || (isFreshGitRepo && localOnlyStarter)) {
+        // Cleanly load the cloud vault from remote branch onto this computer
+        try {
+          await runGit(['checkout', '-B', remoteBranch, `origin/${remoteBranch}`, '--force'], cwd);
+        } catch {
+          await runGit(['reset', '--hard', `origin/${remoteBranch}`], cwd);
+        }
+        const nowIso = new Date().toISOString();
+        config.cloud = { ...(config.cloud || {}), lastGitSyncAt: nowIso };
+        saveConfig();
+        ensureVaultStructure(cwd, true);
+        return {
+          ok: true,
+          message: `GitHub(${remoteBranch})에서 클라우드 노트를 성공적으로 불러왔습니다!`,
+          lastGitSyncAt: nowIso,
+          pages: listAllPages(),
+          folders: listAllFolders(),
+        };
+      }
+
+      // Fresh repo with user's own local notes: commit local, then merge unrelated histories safely
+      await runGit(['add', '-A'], cwd);
+      try {
+        const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+        await runGit(['commit', '-m', `Folio local backup ${stamp}`], cwd);
+      } catch {
+        // nothing to commit
+      }
+      try {
+        await runGit(['branch', '-M', remoteBranch], cwd);
+      } catch {
+        // ignore
+      }
+      try {
+        await runGit(
+          ['merge', `origin/${remoteBranch}`, '--allow-unrelated-histories', '-X', 'theirs', '--no-edit'],
+          cwd
+        );
+      } catch (err) {
+        throw new Error(`클라우드 노트 병합 중 충돌이 발생했습니다: ${err.message}`);
+      }
+    } else if (mode === 'pull') {
+      throw new Error('원격 GitHub 저장소가 비어 있어 불러올 노트가 없습니다.');
+    }
+  }
+
+  // Standard two-way sync
   await runGit(['add', '-A'], cwd);
   try {
     const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
     await runGit(['commit', '-m', `Folio sync ${stamp}`], cwd);
   } catch (err) {
-    // Nothing to commit is fine
-    if (!String(err.message).includes('nothing to commit')) {
+    const msg = String(err.message || '');
+    if (!msg.includes('nothing to commit') && !msg.includes('커밋할 사항 없음')) {
       throw err;
     }
   }
@@ -2012,17 +2263,32 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl }) => {
   let pushSummary = '로컬 Git 커밋 완료';
   if (trimmedUrl) {
     try {
-      await runGit(['pull', '--rebase', 'origin', 'main'], cwd);
-    } catch {
+      await runGit(['fetch', 'origin'], cwd);
+    } catch (err) {
+      throw new Error(`원격 저장소 조회 실패: ${err.message}`);
+    }
+
+    const remoteBranch = await detectRemoteBranch(cwd);
+    if (remoteBranch) {
+      lastSelfWriteAt = Date.now();
       try {
-        await runGit(['pull', '--rebase', 'origin', 'master'], cwd);
+        await runGit(['pull', '--rebase', 'origin', remoteBranch], cwd);
       } catch {
-        // Fresh repo may have no remote branch yet
+        try {
+          await runGit(['rebase', '--abort'], cwd);
+        } catch {
+          // ignore
+        }
+        await runGit(
+          ['merge', `origin/${remoteBranch}`, '--allow-unrelated-histories', '-X', 'ours', '--no-edit'],
+          cwd
+        );
       }
     }
+
     try {
       await runGit(['push', '-u', 'origin', 'HEAD'], cwd);
-      pushSummary = 'GitHub 원격 저장소 동기화 완료';
+      pushSummary = 'GitHub 원격 저장소 양방향 동기화 완료';
     } catch (err) {
       throw new Error(`Git Push 실패: ${err.message}`);
     }
@@ -2031,6 +2297,7 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl }) => {
   const nowIso = new Date().toISOString();
   config.cloud = { ...(config.cloud || {}), lastGitSyncAt: nowIso };
   saveConfig();
+  ensureVaultStructure(cwd, true);
 
   return {
     ok: true,
@@ -2038,6 +2305,15 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl }) => {
     lastGitSyncAt: nowIso,
     pages: listAllPages(),
     folders: listAllFolders(),
+  };
+});
+
+ipcMain.handle('vault:reload', () => {
+  ensureVaultStructure(config.vaultPath, true);
+  return {
+    pages: listAllPages(),
+    folders: listAllFolders(),
+    cloudStatus: detectCloudDrives(),
   };
 });
 

@@ -8,3 +8,6 @@ build/icon_1024.png
 *.log
 .env
 .env.*
+
+release-pkg/
+release-dmg/

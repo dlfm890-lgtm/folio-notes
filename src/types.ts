@@ -199,13 +199,21 @@ export interface GoogleDriveEntry {
   account: string;
   rootPath: string;
   vaultTargetPath: string;
+  existingNoteCount?: number;
+}
+
+export interface CloudDriveEntry {
+  rootPath: string;
+  vaultTargetPath: string;
+  existingNoteCount?: number;
 }
 
 export interface CloudStatus {
-  activeProvider: 'google' | 'icloud' | 'local';
+  activeProvider: 'google' | 'icloud' | 'onedrive' | 'local';
   currentVaultPath: string;
   googleDrives: GoogleDriveEntry[];
-  icloud: { rootPath: string; vaultTargetPath: string } | null;
+  icloud: CloudDriveEntry | null;
+  onedrive?: CloudDriveEntry | null;
   localDefault: string;
   gitAvailable: boolean;
   gitRemote: string;
@@ -264,13 +272,19 @@ export interface FolioBridge {
     cloudStatus: CloudStatus;
     pages: PageDoc[];
     folders?: string[];
+    loadedExistingCount?: number;
   }>;
-  syncGit: (payload: { remoteUrl?: string }) => Promise<{
+  syncGit: (payload: { remoteUrl?: string; mode?: 'sync' | 'pull' }) => Promise<{
     ok: boolean;
     message: string;
     lastGitSyncAt: string;
     pages: PageDoc[];
     folders?: string[];
+  }>;
+  reloadVault: () => Promise<{
+    pages: PageDoc[];
+    folders: string[];
+    cloudStatus: CloudStatus;
   }>;
   checkForUpdates: () => Promise<UpdateCheckResult>;
   getAgentBridgeStatus: () => Promise<AgentBridgeStatus>;

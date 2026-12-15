@@ -1118,6 +1118,13 @@ export const App: React.FC = () => {
         onGitSynced={(reloadedPages, msg, reloadedFolders) => {
           setPages(reloadedPages);
           if (reloadedFolders) setFolders(reloadedFolders);
+          setActivePageId((curId) => {
+            if (curId && reloadedPages.some((p) => p.id === curId && !p.isTrashed)) {
+              return curId;
+            }
+            const first = reloadedPages.find((p) => !p.isTrashed);
+            return first?.id || null;
+          });
           showToast(msg);
         }}
         onChooseCustomFolder={handleChooseVault}

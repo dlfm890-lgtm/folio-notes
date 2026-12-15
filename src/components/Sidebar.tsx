@@ -1035,6 +1035,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ? 'Google'
               : cloudStatus?.activeProvider === 'icloud'
               ? 'iCloud'
+              : cloudStatus?.activeProvider === 'onedrive'
+              ? 'OneDrive'
               : '로컬'}
           </span>
         </button>
