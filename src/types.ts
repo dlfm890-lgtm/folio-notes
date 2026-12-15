@@ -292,6 +292,7 @@ export interface FolioBridge {
   openExternal: (url: string) => Promise<boolean>;
   copyText: (text: string) => Promise<boolean>;
   setWindowPreset: (preset: 'compact' | 'default' | 'wide' | 'maximize') => Promise<boolean>;
+  setZoomFactor?: (factor: number) => void;
   getCloudStatus: () => Promise<CloudStatus>;
   setCloudFolderName: (folderName: string) => Promise<CloudStatus>;
   connectCloudDrive: (payload: { targetPath: string; copyExisting?: boolean }) => Promise<{

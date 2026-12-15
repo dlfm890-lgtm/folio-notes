@@ -169,11 +169,11 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
       <div
         className={`${
           compact
-            ? 'px-6 pt-5'
+            ? 'pl-11 pr-6 pt-5'
             : page.fullWidth
             ? 'max-w-[1140px] mx-auto px-12 pt-8'
             : 'max-w-[780px] mx-auto px-12 pt-8'
-        } ${
+        } min-w-0 overflow-x-hidden ${
           page.fontStyle === 'serif'
             ? 'folio-font-serif'
             : page.fontStyle === 'mono'
@@ -351,13 +351,13 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
               </div>
             ))}
 
-            <div className="flex items-center gap-1.5 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
               <input
                 type="text"
                 value={newYamlKey}
                 onChange={(e) => setNewYamlKey(e.target.value)}
                 placeholder="키 (예: author, category)"
-                className="w-36 px-2 py-1 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 font-mono text-[12px]"
+                className="w-32 min-w-0 flex-1 sm:flex-none px-2 py-1 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 font-mono text-[12px]"
               />
               <input
                 type="text"
@@ -377,7 +377,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
                   }
                 }}
                 placeholder="값 입력 후 Enter..."
-                className="flex-1 px-2 py-1 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 text-[12px]"
+                className="flex-1 min-w-[110px] px-2 py-1 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 text-[12px]"
               />
               <button
                 type="button"
@@ -393,7 +393,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
                   setNewYamlKey('');
                   setNewYamlVal('');
                 }}
-                className="px-2.5 py-1 rounded-md bg-[var(--bg-active)] hover:bg-blue-600 hover:text-white text-[12px] flex items-center gap-1 disabled:opacity-40"
+                className="px-2.5 py-1 rounded-md bg-[var(--bg-active)] hover:bg-blue-600 hover:text-white text-[12px] flex items-center gap-1 disabled:opacity-40 shrink-0"
               >
                 <Plus size={12} /> 추가
               </button>

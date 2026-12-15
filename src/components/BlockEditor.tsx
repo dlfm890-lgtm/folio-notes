@@ -1003,7 +1003,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   };
 
   const containerWidthCls = compact
-    ? 'px-6 pb-20'
+    ? 'pl-11 pr-6 pb-20'
     : fullWidth
     ? 'max-w-[1140px] mx-auto px-12 pb-36'
     : 'max-w-[780px] mx-auto px-12 pb-36';
@@ -1295,7 +1295,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
               }`}
             >
               {/* Left Gutter: + and Drag Handle */}
-              <div className="absolute -left-11 top-1 flex items-center gap-0.5 opacity-0 group-hover/block:opacity-100 transition-opacity select-none">
+              <div className="absolute -left-10 top-1 flex items-center gap-0.5 opacity-0 group-hover/block:opacity-100 transition-opacity select-none">
                 <button
                   type="button"
                   onClick={() => {
@@ -1344,7 +1344,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
               {blockMenuId === block.id && (
                 <>
                   <div className="fixed inset-0 z-30" onClick={() => setBlockMenuId(null)} />
-                  <div className="absolute -left-10 top-7 z-40 w-44 py-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl text-[12.5px]">
+                  <div className="absolute left-0 top-7 z-40 w-40 py-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl text-[12px]">
                     <button
                       type="button"
                       onClick={() => {

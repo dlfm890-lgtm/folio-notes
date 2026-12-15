@@ -1,8 +1,12 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('folio', {
   isElectron: true,
   platform: process.platform,
+  setZoomFactor: (factor) => {
+    const safe = Math.min(1.5, Math.max(0.75, Number(factor) || 1));
+    webFrame.setZoomFactor(safe);
+  },
   getVaultInfo: () => ipcRenderer.invoke('vault:getInfo'),
   chooseVaultFolder: () => ipcRenderer.invoke('vault:chooseFolder'),
   openInFinder: (filePath) => ipcRenderer.invoke('vault:openInFinder', filePath),

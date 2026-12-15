@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FilePlus2, Database, ArrowUpCircle, ExternalLink, X, Plus, Columns2, Minimize2 } from 'lucide-react';
+import { FilePlus2, Database, ArrowUpCircle, ExternalLink, X, Plus, Columns2, Minimize2, ArrowLeftRight } from 'lucide-react';
 import { AISettings, CloudStatus, ItemProps, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from './types';
 import { DEFAULT_STATUSES, PAGE_TEMPLATES, THEME_PRESETS } from './constants/presets';
 import { blocksToMarkdown, markdownToBlocks } from './utils/markdown';
@@ -28,6 +28,7 @@ import { HomeDashboard } from './components/HomeDashboard';
 import { ReaderModeModal } from './components/ReaderModeModal';
 
 const UI_FONT_SCALE_KEY = 'folio_ui_font_scale_v1';
+const SPLIT_RATIO_KEY = 'folio_split_ratio_v1';
 
 const ONBOARDING_STORAGE_KEY = 'folio_onboarding_seen_v1';
 
@@ -46,6 +47,18 @@ export const App: React.FC = () => {
   const [navHistory, setNavHistory] = useState<string[]>([]);
   const [navIndex, setNavIndex] = useState<number>(-1);
   const [splitPageId, setSplitPageId] = useState<string | null>(null);
+  const [activeSplitPane, setActiveSplitPane] = useState<'left' | 'right'>('left');
+  const [splitRatio, setSplitRatio] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem(SPLIT_RATIO_KEY) || '50');
+      if (!Number.isNaN(saved) && saved >= 25 && saved <= 75) return saved;
+    } catch {
+      // ignore
+    }
+    return 50;
+  });
+  const [isResizingSplit, setIsResizingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [homeOpen, setHomeOpen] = useState(false);
@@ -54,7 +67,7 @@ export const App: React.FC = () => {
   const [uiFontScale, setUiFontScale] = useState<number>(() => {
     try {
       const saved = parseFloat(localStorage.getItem(UI_FONT_SCALE_KEY) || '1');
-      if (!Number.isNaN(saved) && saved >= 0.85 && saved <= 1.35) return saved;
+      if (!Number.isNaN(saved) && saved >= 0.8 && saved <= 1.4) return saved;
     } catch {
       // ignore
     }
@@ -294,13 +307,55 @@ export const App: React.FC = () => {
   }, [isDark, themeMode]);
 
   useEffect(() => {
-    (document.documentElement.style as any).zoom = String(uiFontScale);
+    if (window.folio?.setZoomFactor) {
+      window.folio.setZoomFactor(uiFontScale);
+      (document.documentElement.style as any).zoom = '';
+    } else {
+      document.documentElement.style.fontSize = `${Math.round(uiFontScale * 16)}px`;
+    }
     try {
       localStorage.setItem(UI_FONT_SCALE_KEY, String(uiFontScale));
     } catch {
       // ignore
     }
   }, [uiFontScale]);
+
+  const handleSplitResizeStart = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsResizingSplit(true);
+    const onMove = (ev: MouseEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      const clamped = Math.min(75, Math.max(25, Math.round(pct * 2) / 2));
+      setSplitRatio(clamped);
+    };
+    const onUp = () => {
+      setIsResizingSplit(false);
+      setSplitRatio((cur) => {
+        try {
+          localStorage.setItem(SPLIT_RATIO_KEY, String(cur));
+        } catch {
+          // ignore
+        }
+        return cur;
+      });
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, []);
+
+  const handleSwapSplitPanes = useCallback(() => {
+    if (!splitPageId || !activePageId) return;
+    const prevLeft = activePageId;
+    const prevRight = splitPageId;
+    setActivePageId(prevRight);
+    setSplitPageId(prevLeft);
+  }, [activePageId, splitPageId]);
 
   const handleSelectTheme = useCallback((next: ThemeMode) => {
     setThemeMode(next);
@@ -714,8 +769,12 @@ export const App: React.FC = () => {
     showToast(`${todayStr} 데일리 노트를 열었습니다.`);
   }, [pages, showToast]);
 
-  // Keep tabs & navigation history synchronized with activePageId
+  // Keep tabs & navigation history synchronized with activePageId (or right pane in split mode)
   const navigateToPage = useCallback((id: string, recordHistory = true) => {
+    if (splitPageId && activeSplitPane === 'right') {
+      setSplitPageId(id);
+      return;
+    }
     setActivePageId(id);
     setHomeOpen(false);
     setMindMapOpen(false);
@@ -730,7 +789,7 @@ export const App: React.FC = () => {
         return next;
       });
     }
-  }, [navIndex]);
+  }, [navIndex, splitPageId, activeSplitPane]);
 
   const canGoBack = navIndex > 0;
   const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
@@ -1425,8 +1484,47 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        <div className="flex-1 flex min-h-0 overflow-hidden">
-        <main className="flex-1 overflow-y-auto min-w-0">
+        <div ref={splitContainerRef} className={`flex-1 flex min-h-0 overflow-hidden relative ${isResizingSplit ? 'select-none cursor-col-resize' : ''}`}>
+        <main
+          onMouseDown={() => splitPageId && setActiveSplitPane('left')}
+          style={splitPageId ? { width: `${splitRatio}%`, flex: 'none' } : undefined}
+          className={`flex flex-col min-w-0 overflow-hidden ${splitPageId ? '' : 'flex-1'} ${
+            splitPageId && activeSplitPane === 'left' ? 'border-t-2 border-t-blue-500' : splitPageId ? 'border-t-2 border-t-transparent' : ''
+          }`}
+        >
+          {/* Symmetrical Left Pane Header (shown only in Split View) */}
+          {splitPageId && activePage && (
+            <div className="h-9 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 flex items-center justify-between gap-2 shrink-0 text-[12px]">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 transition-colors ${
+                    activeSplitPane === 'left' ? 'bg-blue-500' : 'bg-[var(--text-muted)]/35'
+                  }`}
+                />
+                <select
+                  value={activePage.id}
+                  onChange={(e) => {
+                    setActiveSplitPane('left');
+                    setActivePageId(e.target.value);
+                  }}
+                  className="flex-1 min-w-0 bg-transparent outline-none font-medium truncate cursor-pointer"
+                >
+                  {pages
+                    .filter((p) => !p.isTrashed)
+                    .map((p) => (
+                      <option key={`lp-${p.id}`} value={p.id}>
+                        {p.icon || '📄'} {p.title || '제목 없음'}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0">
+                {Math.round(splitRatio)}%
+              </span>
+            </div>
+          )}
+
+          <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
           {homeOpen ? (
             <HomeDashboard
               pages={pages}
@@ -1475,11 +1573,12 @@ export const App: React.FC = () => {
               onChangeContent={(content) => updatePageById(activePage.id, { content })}
             />
           ) : (
-            <div>
+            <div className="min-w-0">
               <PageHeader
                 page={activePage}
                 parentDatabase={parentDatabase}
                 folders={folders}
+                compact={Boolean(splitPageId)}
                 onUpdatePage={(patch) => updatePageById(activePage.id, patch)}
                 onEnterTitle={() => setFocusEditorTick((t) => t + 1)}
               />
@@ -1508,6 +1607,7 @@ export const App: React.FC = () => {
                   backlinks={backlinks}
                   fontStyle={activePage.fontStyle}
                   fullWidth={activePage.fullWidth}
+                  compact={Boolean(splitPageId)}
                   focusTrigger={focusEditorTick}
                   onChangeMarkdown={(content) => updatePageById(activePage.id, { content })}
                   onCreateSubpage={() => handleCreatePage(activePage.id, 'page')}
@@ -1525,7 +1625,45 @@ export const App: React.FC = () => {
               )}
             </div>
           )}
+          </div>
         </main>
+
+        {/* Draggable Split Resizer Handle (Double-click to reset 50:50) */}
+        {splitPageId && (
+          <div
+            onMouseDown={handleSplitResizeStart}
+            onDoubleClick={() => {
+              setSplitRatio(50);
+              try {
+                localStorage.setItem(SPLIT_RATIO_KEY, '50');
+              } catch {
+                // ignore
+              }
+            }}
+            className="group relative w-2 -mx-1 z-20 cursor-col-resize flex items-center justify-center shrink-0 select-none"
+            title="드래그하여 좌우 비율 조절 · 더블클릭으로 50:50 초기화"
+          >
+            <div
+              className={`h-full transition-all ${
+                isResizingSplit
+                  ? 'w-[2px] bg-blue-500'
+                  : 'w-[1px] bg-[var(--border-subtle)] group-hover:w-[2px] group-hover:bg-blue-500/80'
+              }`}
+            />
+            <div
+              className={`absolute top-1/2 -translate-y-1/2 w-1.5 h-9 rounded-full transition-all ${
+                isResizingSplit
+                  ? 'bg-blue-500 scale-y-110'
+                  : 'bg-[var(--border-subtle)] group-hover:bg-blue-500'
+              }`}
+            />
+            {isResizingSplit && (
+              <div className="absolute top-12 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10.5px] font-semibold shadow-lg whitespace-nowrap tabular-nums">
+                {Math.round(splitRatio)}% : {Math.round(100 - splitRatio)}%
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Secondary Split View Pane */}
         {splitPageId && (() => {
@@ -1535,14 +1673,26 @@ export const App: React.FC = () => {
             .filter((p) => !p.isTrashed && p.parentId === splitPage.id)
             .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
           return (
-            <aside className="w-[46%] min-w-[340px] border-l border-[var(--border-subtle)] bg-[var(--bg-primary)] flex flex-col overflow-hidden">
-              <div className="h-9 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/60 flex items-center justify-between gap-2 shrink-0 text-[12px]">
+            <aside
+              onMouseDown={() => setActiveSplitPane('right')}
+              className={`flex-1 min-w-0 bg-[var(--bg-primary)] flex flex-col overflow-hidden ${
+                activeSplitPane === 'right' ? 'border-t-2 border-t-blue-500' : 'border-t-2 border-t-transparent'
+              }`}
+            >
+              <div className="h-9 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 flex items-center justify-between gap-1.5 shrink-0 text-[12px]">
                 <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                  <Columns2 size={13} className="text-blue-500 shrink-0" />
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 transition-colors ${
+                      activeSplitPane === 'right' ? 'bg-blue-500' : 'bg-[var(--text-muted)]/35'
+                    }`}
+                  />
                   <select
                     value={splitPage.id}
-                    onChange={(e) => setSplitPageId(e.target.value)}
-                    className="flex-1 min-w-0 bg-transparent outline-none font-medium truncate"
+                    onChange={(e) => {
+                      setActiveSplitPane('right');
+                      setSplitPageId(e.target.value);
+                    }}
+                    className="flex-1 min-w-0 bg-transparent outline-none font-medium truncate cursor-pointer"
                   >
                     {pages
                       .filter((p) => !p.isTrashed)
@@ -1553,16 +1703,30 @@ export const App: React.FC = () => {
                       ))}
                   </select>
                 </div>
+                <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0 mr-0.5">
+                  {Math.round(100 - splitRatio)}%
+                </span>
                 <button
                   type="button"
-                  onClick={() => setSplitPageId(null)}
-                  className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
+                  onClick={handleSwapSplitPanes}
+                  className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
+                  title="좌우 노트 위치 바꾸기"
+                >
+                  <ArrowLeftRight size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSplitPageId(null);
+                    setActiveSplitPane('left');
+                  }}
+                  className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-rose-500 shrink-0"
                   title="분할 보기 닫기"
                 >
                   <X size={13} />
                 </button>
               </div>
-              <div className="flex-1 overflow-y-auto">
+              <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
                 <PageHeader
                   page={splitPage}
                   parentDatabase={null}
