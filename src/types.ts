@@ -71,7 +71,8 @@ export type BlockType =
   | 'table'
   | 'bookmark'
   | 'divider'
-  | 'image';
+  | 'image'
+  | 'audio';
 
 export interface Block {
   id: string;
@@ -84,6 +85,8 @@ export interface Block {
   isOpen?: boolean;        // toggle UI state
   imageUrl?: string;       // image relative path or URL
   caption?: string;        // image alt/caption
+  audioUrl?: string;       // audio relative path or URL
+  audioTitle?: string;     // audio label
   rows?: string[][];       // table rows (first row = header)
   bookmarkUrl?: string;    // bookmark URL
   bookmarkTitle?: string;  // bookmark title
@@ -197,6 +200,7 @@ export interface FolioBridge {
   savePage: (page: PageDoc) => Promise<PageDoc>;
   deletePagePermanently: (pageId: string) => Promise<boolean>;
   saveImageBuffer: (payload: { base64: string; ext: string; originalName: string }) => Promise<{ relativePath: string; url: string }>;
+  saveAudioBuffer: (payload: { base64: string; ext: string; label?: string }) => Promise<{ relativePath: string; url: string }>;
   pickImage: () => Promise<{ relativePath: string; url: string } | null>;
   importMarkdown: () => Promise<PageDoc[]>;
   exportMarkdown: (payload: { page: PageDoc; includeFrontmatter: boolean }) => Promise<string | false>;

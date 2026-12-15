@@ -12,7 +12,7 @@ import { DatabaseView } from './components/DatabaseView';
 import { MarkdownSourceView } from './components/MarkdownSourceView';
 import { CommandPalette } from './components/CommandPalette';
 import { AIAssistantPanel } from './components/AIAssistantPanel';
-import { DictationBar } from './components/DictationBar';
+import { DictationBar, DictationCompletePayload } from './components/DictationBar';
 import { AISettingsModal } from './components/AISettingsModal';
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { HistoryModal } from './components/HistoryModal';
@@ -644,6 +644,64 @@ export const App: React.FC = () => {
     [updatePageById]
   );
 
+  const handleDictationComplete = useCallback(
+    ({ transcript, audioPath, audioTitle, summary }: DictationCompletePayload) => {
+      const snap = dictationBaseRef.current;
+      if (!snap) return;
+
+      const parts: string[] = [];
+      if (audioPath) {
+        parts.push(`![${audioTitle || '음성 녹음'}](${audioPath})`);
+      }
+      if (summary) {
+        const quotedLines = summary
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .map((l, i) => (i === 0 ? `> [!NOTE] ✨ 음성 요약 — ${l}` : `> ${l}`))
+          .join('\n');
+        if (quotedLines) parts.push(quotedLines);
+      }
+      if (transcript) {
+        parts.push(transcript);
+      }
+
+      if (parts.length === 0) return;
+
+      const insertedMarkdown = parts.join('\n\n');
+
+      // If only plain text (no audio/summary) and cursor was inside a block, keep inline insertion
+      if (!audioPath && !summary && snap.targetBlockIndex !== null) {
+        const blocks = markdownToBlocks(snap.baseContent);
+        const idx = snap.targetBlockIndex;
+        if (idx >= 0 && idx < blocks.length) {
+          const prefix = snap.blockBaseText.trimEnd();
+          const sep = prefix.length > 0 ? ' ' : '';
+          blocks[idx] = {
+            ...blocks[idx],
+            content: `${prefix}${sep}${transcript}`,
+          };
+          updatePageById(snap.pageId, { content: blocksToMarkdown(blocks) });
+          showToast('받아쓰기가 저장되었습니다.');
+          return;
+        }
+      }
+
+      const sep = snap.baseContent.length > 0 ? '\n\n' : '';
+      updatePageById(snap.pageId, {
+        content: `${snap.baseContent}${sep}${insertedMarkdown}\n`,
+      });
+      showToast(
+        audioPath && summary
+          ? '음성 파일 · AI 요약 · 받아쓰기가 노트에 저장되었습니다.'
+          : audioPath
+          ? '음성 파일과 받아쓰기가 노트에 저장되었습니다.'
+          : '받아쓰기가 노트에 저장되었습니다.'
+      );
+    },
+    [updatePageById, showToast]
+  );
+
   const handleDictationCancel = useCallback(() => {
     const snap = dictationBaseRef.current;
     if (!snap) return;
@@ -867,6 +925,7 @@ export const App: React.FC = () => {
         }}
         onStreamStart={handleDictationStart}
         onStreamText={handleDictationStreamText}
+        onStreamComplete={handleDictationComplete}
         onStreamCancel={handleDictationCancel}
         onOpenSettings={() => setSettingsOpen(true)}
       />

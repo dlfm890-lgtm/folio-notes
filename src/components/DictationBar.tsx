@@ -3,12 +3,20 @@ import { Mic, Square, X, Loader2, Sparkles, Settings } from 'lucide-react';
 import { AISettings, DictationLanguage } from '../types';
 import { storage } from '../utils/storage';
 
+export interface DictationCompletePayload {
+  transcript: string;
+  audioPath?: string;
+  audioTitle?: string;
+  summary?: string;
+}
+
 interface DictationBarProps {
   open: boolean;
   settings: AISettings;
   onClose: () => void;
   onStreamStart: () => void;
   onStreamText: (fullText: string) => void;
+  onStreamComplete: (payload: DictationCompletePayload) => void;
   onStreamCancel: () => void;
   onOpenSettings: () => void;
 }
@@ -87,15 +95,18 @@ export const DictationBar: React.FC<DictationBarProps> = ({
   onClose,
   onStreamStart,
   onStreamText,
+  onStreamComplete,
   onStreamCancel,
   onOpenSettings,
 }) => {
-  const [status, setStatus] = useState<'idle' | 'recording' | 'finalizing' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'recording' | 'finalizing' | 'summarizing' | 'error'>('idle');
   const [isChunkBusy, setIsChunkBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [levels, setLevels] = useState<number[]>(Array(16).fill(4));
   const [language, setLanguage] = useState<DictationLanguage>(settings.dictationLanguage || 'ko-KR');
   const [cleanup, setCleanup] = useState<boolean>(settings.dictationCleanup ?? true);
+  const [attachAudio, setAttachAudio] = useState<boolean>(true);
+  const [autoSummarize, setAutoSummarize] = useState<boolean>(true);
   const [liveTranscript, setLiveTranscript] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -108,6 +119,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
   const speechRecRef = useRef<any>(null);
 
   const pcmQueueRef = useRef<Int16Array[]>([]);
+  const fullPcmRef = useRef<Int16Array[]>([]);
   const chunkHasSpeechRef = useRef(false);
   const lastSpeechAtRef = useRef(0);
   const chunkStartAtRef = useRef(0);
@@ -179,6 +191,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
       setLiveTranscript('');
       transcriptRef.current = '';
       pcmQueueRef.current = [];
+      fullPcmRef.current = [];
       setErrorMsg(null);
       return;
     }
@@ -281,6 +294,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
     setLiveTranscript('');
     transcriptRef.current = '';
     pcmQueueRef.current = [];
+    fullPcmRef.current = [];
     chunkHasSpeechRef.current = false;
     setElapsed(0);
     onStreamStart();
@@ -366,6 +380,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
           lastSpeechAtRef.current = now;
         }
         const down = downsampleTo16k(input, ctx.sampleRate);
+        fullPcmRef.current.push(down);
         // Only buffer audio once speech has started (or keep small 0.5s pre-roll)
         if (chunkHasSpeechRef.current || pcmQueueRef.current.length < 3) {
           pcmQueueRef.current.push(down);
@@ -419,25 +434,77 @@ export const DictationBar: React.FC<DictationBarProps> = ({
   };
 
   const handleFinish = async () => {
-    if (settings.dictationEngine === 'browser') {
-      stopResources();
-      onClose();
-      return;
-    }
-
-    setStatus('finalizing');
     if (flushIntervalRef.current) {
       clearInterval(flushIntervalRef.current);
       flushIntervalRef.current = null;
     }
-    // Wait briefly if an earlier chunk is still returning
-    let waitCount = 0;
-    while (inFlightRef.current && waitCount < 30) {
-      await new Promise((r) => setTimeout(r, 120));
-      waitCount++;
+
+    setStatus('finalizing');
+
+    if (settings.dictationEngine !== 'browser') {
+      // Wait briefly if an earlier chunk is still returning
+      let waitCount = 0;
+      while (inFlightRef.current && waitCount < 35) {
+        await new Promise((r) => setTimeout(r, 120));
+        waitCount++;
+      }
+      await flushAudioChunk(true);
     }
-    await flushAudioChunk(true);
+
     stopResources();
+
+    // 1. Save full audio recording to _assets/ if enabled
+    let audioPath: string | undefined;
+    let audioTitle: string | undefined;
+    if (attachAudio && fullPcmRef.current.length > 0) {
+      try {
+        const totalLen = fullPcmRef.current.reduce((acc, c) => acc + c.length, 0);
+        if (totalLen > 4000) {
+          const merged = new Int16Array(totalLen);
+          let off = 0;
+          for (const c of fullPcmRef.current) {
+            merged.set(c, off);
+            off += c.length;
+          }
+          const b64 = encodeWavBase64(merged);
+          const timeLabel = new Date().toTimeString().slice(0, 5);
+          audioTitle = `음성 녹음 ${timeLabel}`;
+          const saved = await storage.saveAudioBase64(b64, 'wav', timeLabel.replace(':', ''));
+          audioPath = saved.relativePath;
+        }
+      } catch (err) {
+        console.error('Failed to save audio file:', err);
+      }
+    }
+
+    // 2. Auto-summarize transcript via AI if enabled
+    const finalTranscript = transcriptRef.current.trim();
+    let summary: string | undefined;
+    if (autoSummarize && finalTranscript.length >= 15) {
+      setStatus('summarizing');
+      try {
+        const hasGemini = Boolean(
+          settings.geminiApiKey?.trim() || settings.detected?.hasEnvGeminiKey
+        );
+        const provider = hasGemini ? 'gemini' : 'codex';
+        const res = await storage.runAI({
+          provider,
+          prompt:
+            '아래 음성 받아쓰기 내용을 핵심 요약(2~4줄 불릿)과 할 일(있다면)만 간결한 한국어 마크다운으로 정리해 줘. 인사말이나 부연 설명은 생략해 줘.',
+          context: finalTranscript,
+        });
+        summary = res.text?.trim();
+      } catch (err) {
+        console.error('Auto-summarize failed:', err);
+      }
+    }
+
+    onStreamComplete({
+      transcript: finalTranscript,
+      audioPath,
+      audioTitle,
+      summary,
+    });
     onClose();
   };
 
@@ -470,12 +537,12 @@ export const DictationBar: React.FC<DictationBarProps> = ({
               className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
                 status === 'recording'
                   ? 'bg-rose-500 text-white animate-pulse'
-                  : status === 'finalizing'
+                  : status === 'finalizing' || status === 'summarizing'
                   ? 'bg-blue-500 text-white'
                   : 'bg-[var(--bg-active)] text-[var(--text-muted)]'
               }`}
             >
-              {status === 'finalizing' ? (
+              {status === 'finalizing' || status === 'summarizing' ? (
                 <Loader2 size={17} className="animate-spin" />
               ) : (
                 <Mic size={17} />
@@ -488,7 +555,9 @@ export const DictationBar: React.FC<DictationBarProps> = ({
                   {status === 'recording'
                     ? '실시간 받아쓰기 중...'
                     : status === 'finalizing'
-                    ? '마지막 문장 정리 중...'
+                    ? '음성 파일 저장 및 마무리 중...'
+                    : status === 'summarizing'
+                    ? 'AI 핵심 요약 생성 중...'
                     : status === 'error'
                     ? '받아쓰기 오류'
                     : '준비 중'}
@@ -584,8 +653,8 @@ export const DictationBar: React.FC<DictationBarProps> = ({
         )}
 
         {/* Options bar */}
-        <div className="flex items-center justify-between pt-1 border-t border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)]">
-          <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center gap-3">
             <select
               value={language}
               onChange={(e) => setLanguage(e.target.value as DictationLanguage)}
@@ -602,6 +671,27 @@ export const DictationBar: React.FC<DictationBarProps> = ({
               </option>
             </select>
 
+            <label className="inline-flex items-center gap-1 cursor-pointer hover:text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={attachAudio}
+                onChange={(e) => setAttachAudio(e.target.checked)}
+                className="rounded accent-rose-500"
+              />
+              <span>🎙 음성 첨부</span>
+            </label>
+
+            <label className="inline-flex items-center gap-1 cursor-pointer hover:text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={autoSummarize}
+                onChange={(e) => setAutoSummarize(e.target.checked)}
+                className="rounded accent-blue-500"
+              />
+              <Sparkles size={11} />
+              <span>완료 시 AI 요약</span>
+            </label>
+
             {settings.dictationEngine === 'gemini' && (
               <label className="inline-flex items-center gap-1 cursor-pointer hover:text-[var(--text-primary)]">
                 <input
@@ -610,8 +700,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
                   onChange={(e) => setCleanup(e.target.checked)}
                   className="rounded accent-blue-500"
                 />
-                <Sparkles size={11} />
-                문장 자동 정리
+                <span>문장 정리</span>
               </label>
             )}
           </div>

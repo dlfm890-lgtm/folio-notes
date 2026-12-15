@@ -1322,6 +1322,21 @@ ipcMain.handle('vault:saveImageBuffer', (_e, { base64, ext, originalName }) => {
   };
 });
 
+ipcMain.handle('vault:saveAudioBuffer', (_e, { base64, ext, label }) => {
+  ensureVaultStructure(config.vaultPath);
+  const safeExt = (ext || 'wav').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'wav';
+  const base = sanitizeFilename(label || 'voice').slice(0, 32);
+  const fileName = `voice-${Date.now()}-${base}.${safeExt}`;
+  const relPath = `_assets/${fileName}`;
+  const fullPath = path.join(config.vaultPath, '_assets', fileName);
+  const buffer = Buffer.from(base64, 'base64');
+  fs.writeFileSync(fullPath, buffer);
+  return {
+    relativePath: relPath,
+    url: `folio-asset://local/${encodeURIComponent(relPath).replace(/%2F/g, '/')}`,
+  };
+});
+
 ipcMain.handle('vault:pickImage', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: '이미지 선택',

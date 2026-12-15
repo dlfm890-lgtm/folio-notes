@@ -334,6 +334,26 @@ export const storage = {
     return { relativePath: relPath, url: dataUrl };
   },
 
+  async saveAudioBase64(
+    base64: string,
+    ext = 'wav',
+    label = 'recording'
+  ): Promise<{ relativePath: string; url: string }> {
+    if (window.folio) {
+      return window.folio.saveAudioBuffer({ base64, ext, label });
+    }
+    const relPath = `_assets/voice-${Date.now()}.${ext}`;
+    const dataUrl = `data:audio/${ext};base64,${base64}`;
+    try {
+      const map = JSON.parse(localStorage.getItem(WEB_ASSETS_KEY) || '{}');
+      map[relPath] = dataUrl;
+      localStorage.setItem(WEB_ASSETS_KEY, JSON.stringify(map));
+    } catch {
+      // ignore quota error
+    }
+    return { relativePath: relPath, url: dataUrl };
+  },
+
   async pickImage(): Promise<{ relativePath: string; url: string } | null> {
     if (window.folio) {
       return window.folio.pickImage();

@@ -192,15 +192,26 @@ export function markdownToBlocks(markdown: string): Block[] {
       continue;
     }
 
-    // 10. Standalone image ![caption](url)
+    // 10. Standalone media ![caption](url) -> audio or image
     const imgMatch = line.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
-      blocks.push(
-        createBlock('image', '', {
-          caption: imgMatch[1] || '',
-          imageUrl: imgMatch[2],
-        })
-      );
+      const mediaUrl = imgMatch[2];
+      const isAudio = /\.(wav|mp3|m4a|ogg|webm)(\?.*)?$/i.test(mediaUrl) || mediaUrl.startsWith('data:audio/');
+      if (isAudio) {
+        blocks.push(
+          createBlock('audio', '', {
+            audioTitle: imgMatch[1] || '음성 녹음',
+            audioUrl: mediaUrl,
+          })
+        );
+      } else {
+        blocks.push(
+          createBlock('image', '', {
+            caption: imgMatch[1] || '',
+            imageUrl: mediaUrl,
+          })
+        );
+      }
       i += 1;
       continue;
     }
@@ -316,6 +327,11 @@ export function blocksToMarkdown(blocks: Block[]): string {
       case 'image':
         if (b.imageUrl) {
           out.push(`![${b.caption || ''}](${b.imageUrl})`);
+        }
+        break;
+      case 'audio':
+        if (b.audioUrl) {
+          out.push(`![${b.audioTitle || '음성 녹음'}](${b.audioUrl})`);
         }
         break;
       case 'paragraph':

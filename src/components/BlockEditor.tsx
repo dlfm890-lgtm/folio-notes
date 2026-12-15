@@ -1387,6 +1387,41 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                   </div>
                 )}
 
+                {block.type === 'audio' && (
+                  <div className="my-2 p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-1 min-w-0">
+                        <span className="w-7 h-7 rounded-lg bg-rose-500/15 text-rose-500 flex items-center justify-center text-[14px] shrink-0">
+                          🎙
+                        </span>
+                        <input
+                          type="text"
+                          value={block.audioTitle || ''}
+                          onChange={(e) => updateBlock(block.id, { audioTitle: e.target.value })}
+                          placeholder="음성 녹음 제목..."
+                          className="flex-1 min-w-0 bg-transparent outline-none text-[13.5px] font-medium"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => deleteBlock(block.id)}
+                        className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10"
+                        title="오디오 블록 삭제"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                    {block.audioUrl && (
+                      <audio
+                        controls
+                        preload="metadata"
+                        src={resolveAssetUrl(block.audioUrl)}
+                        className="w-full h-9"
+                      />
+                    )}
+                  </div>
+                )}
+
                 {block.type === 'image' && (
                   <div className="my-2">
                     {block.imageUrl ? (

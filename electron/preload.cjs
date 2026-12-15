@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('folio', {
   savePage: (page) => ipcRenderer.invoke('vault:savePage', page),
   deletePagePermanently: (pageId) => ipcRenderer.invoke('vault:deletePagePermanently', pageId),
   saveImageBuffer: (payload) => ipcRenderer.invoke('vault:saveImageBuffer', payload),
+  saveAudioBuffer: (payload) => ipcRenderer.invoke('vault:saveAudioBuffer', payload),
   pickImage: () => ipcRenderer.invoke('vault:pickImage'),
   importMarkdown: () => ipcRenderer.invoke('vault:importMarkdown'),
   exportMarkdown: (payload) => ipcRenderer.invoke('vault:exportMarkdown', payload),
