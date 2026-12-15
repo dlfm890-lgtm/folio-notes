@@ -119,28 +119,34 @@ export function markdownToBlocks(markdown: string): Block[] {
       continue;
     }
 
-    // 5. Todo checkbox (- [ ] or - [x])
-    const todo = line.match(/^[-*]\s+\[([ xX])\]\s*(.*)$/);
+    // 5. Todo checkbox (supports leading indentation for outliner!)
+    const todo = line.match(/^([ \t]*)[-*]\s+\[([ xX])\]\s*(.*)$/);
     if (todo) {
+      const spaces = todo[1].replace(/\t/g, '  ').length;
+      const indent = Math.min(6, Math.floor(spaces / 2));
       blocks.push(
-        createBlock('todo', todo[2], { checked: todo[1].toLowerCase() === 'x' })
+        createBlock('todo', todo[3], { checked: todo[2].toLowerCase() === 'x', indent })
       );
       i += 1;
       continue;
     }
 
-    // 6. Bullet list
-    const bullet = line.match(/^[-*+]\s+(.*)$/);
+    // 6. Bullet list (supports leading indentation for outliner!)
+    const bullet = line.match(/^([ \t]*)[-*+]\s+(.*)$/);
     if (bullet) {
-      blocks.push(createBlock('bullet', bullet[1]));
+      const spaces = bullet[1].replace(/\t/g, '  ').length;
+      const indent = Math.min(6, Math.floor(spaces / 2));
+      blocks.push(createBlock('bullet', bullet[2], { indent }));
       i += 1;
       continue;
     }
 
-    // 7. Numbered list
-    const numbered = line.match(/^\d+\.\s+(.*)$/);
+    // 7. Numbered list (supports leading indentation for outliner!)
+    const numbered = line.match(/^([ \t]*)\d+\.\s+(.*)$/);
     if (numbered) {
-      blocks.push(createBlock('numbered', numbered[1]));
+      const spaces = numbered[1].replace(/\t/g, '  ').length;
+      const indent = Math.min(6, Math.floor(spaces / 2));
+      blocks.push(createBlock('numbered', numbered[2], { indent }));
       i += 1;
       continue;
     }
@@ -272,15 +278,21 @@ export function blocksToMarkdown(blocks: Block[]): string {
       case 'h3':
         out.push(`### ${b.content}`);
         break;
-      case 'todo':
-        out.push(`- [${b.checked ? 'x' : ' '}] ${b.content}`);
+      case 'todo': {
+        const pad = '  '.repeat(Math.max(0, b.indent || 0));
+        out.push(`${pad}- [${b.checked ? 'x' : ' '}] ${b.content}`);
         break;
-      case 'bullet':
-        out.push(`- ${b.content}`);
+      }
+      case 'bullet': {
+        const pad = '  '.repeat(Math.max(0, b.indent || 0));
+        out.push(`${pad}- ${b.content}`);
         break;
-      case 'numbered':
-        out.push(`${numberedCounter}. ${b.content}`);
+      }
+      case 'numbered': {
+        const pad = '  '.repeat(Math.max(0, b.indent || 0));
+        out.push(`${pad}${numberedCounter}. ${b.content}`);
         break;
+      }
       case 'toggle': {
         const body = (b.toggleBody || '').trim();
         out.push(`<details>\n<summary>${b.content || '토글'}</summary>\n\n${body}\n</details>`);

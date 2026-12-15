@@ -172,6 +172,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
   const [editingToggleId, setEditingToggleId] = useState<string | null>(null);
+  const [zoomedBlockId, setZoomedBlockId] = useState<string | null>(null);
   const lastSelectedAnchorRef = useRef<string | null>(null);
 
   const inputRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
@@ -194,6 +195,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       setBlockMenuId(null);
       setFormatBar(null);
       setSelectedBlockIds([]);
+      setZoomedBlockId(null);
     }
   }, [pageId, markdown]);
 
@@ -350,15 +352,85 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
     });
   };
 
+  const isOutlinerList = (b: Block) =>
+    b.type === 'bullet' || b.type === 'numbered' || b.type === 'todo';
+
+  const getSubtreeEnd = (list: Block[], startIdx: number): number => {
+    const startBlk = list[startIdx];
+    if (!startBlk || !isOutlinerList(startBlk)) return startIdx;
+    const baseIndent = startBlk.indent || 0;
+    let end = startIdx;
+    for (let i = startIdx + 1; i < list.length; i++) {
+      if (isOutlinerList(list[i]) && (list[i].indent || 0) > baseIndent) {
+        end = i;
+      } else {
+        break;
+      }
+    }
+    return end;
+  };
+
   const moveBlock = (id: string, delta: -1 | 1) => {
     commitBlocks((prev) => {
+      const start = prev.findIndex((b) => b.id === id);
+      if (start < 0) return prev;
+      const end = getSubtreeEnd(prev, start);
+      const count = end - start + 1;
+
+      if (delta === -1) {
+        if (start === 0) return prev;
+        const myIndent = prev[start].indent || 0;
+        let target = start - 1;
+        // Skip over previous sibling's subtree if moving up
+        if (isOutlinerList(prev[start]) && isOutlinerList(prev[target])) {
+          while (target > 0 && isOutlinerList(prev[target]) && (prev[target].indent || 0) > myIndent) {
+            target--;
+          }
+        }
+        const copy = [...prev];
+        const subtree = copy.splice(start, count);
+        copy.splice(target, 0, ...subtree);
+        return copy;
+      } else {
+        if (end >= prev.length - 1) return prev;
+        const nextIdx = end + 1;
+        const nextEnd = getSubtreeEnd(prev, nextIdx);
+        const copy = [...prev];
+        const subtree = copy.splice(start, count);
+        const insertAt = nextEnd - count + 1;
+        copy.splice(insertAt, 0, ...subtree);
+        return copy;
+      }
+    });
+  };
+
+  const indentOutlinerBlock = (id: string, delta: 1 | -1) => {
+    commitBlocks((prev) => {
       const idx = prev.findIndex((b) => b.id === id);
-      const target = idx + delta;
-      if (idx < 0 || target < 0 || target >= prev.length) return prev;
-      const copy = [...prev];
-      const [item] = copy.splice(idx, 1);
-      copy.splice(target, 0, item);
-      return copy;
+      if (idx < 0) return prev;
+      const cur = prev[idx];
+      if (!isOutlinerList(cur)) {
+        if (delta === 1 && cur.type === 'paragraph') {
+          const prevBlk = idx > 0 ? prev[idx - 1] : null;
+          const nextIndent = prevBlk && isOutlinerList(prevBlk) ? Math.min(6, (prevBlk.indent || 0) + 1) : 1;
+          return prev.map((b, i) => (i === idx ? { ...b, type: 'bullet', indent: nextIndent } : b));
+        }
+        return prev;
+      }
+      const curIndent = cur.indent || 0;
+      const prevBlk = idx > 0 ? prev[idx - 1] : null;
+      const maxIndent =
+        prevBlk && isOutlinerList(prevBlk) ? Math.min(6, (prevBlk.indent || 0) + 1) : 0;
+      const nextIndent =
+        delta === 1 ? Math.min(maxIndent, curIndent + 1) : Math.max(0, curIndent - 1);
+      if (nextIndent === curIndent) return prev;
+
+      const diff = nextIndent - curIndent;
+      const end = getSubtreeEnd(prev, idx);
+      return prev.map((b, i) => {
+        if (i < idx || i > end) return b;
+        return { ...b, indent: Math.max(0, Math.min(6, (b.indent || 0) + diff)) };
+      });
     });
   };
 
@@ -700,6 +772,28 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       }
     }
 
+    // Outliner shortcuts: Tab / Shift+Tab (indent/outdent), Option+Up/Down (move subtree), Cmd+. (fold/unfold)
+    if (block.type !== 'code') {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        indentOutlinerBlock(block.id, e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        e.preventDefault();
+        moveBlock(block.id, e.key === 'ArrowUp' ? -1 : 1);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === '.') {
+        const end = getSubtreeEnd(blocks, index);
+        if (end > index) {
+          e.preventDefault();
+          updateBlock(block.id, { collapsed: !block.collapsed });
+          return;
+        }
+      }
+    }
+
     // Code block: allow normal Enter and Tab indentation
     if (block.type === 'code') {
       if (e.key === 'Tab') {
@@ -721,12 +815,16 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       const el = e.currentTarget;
       const pos = el.selectionStart;
 
-      // Empty list/todo/quote -> revert to paragraph
+      // Empty list/todo/quote -> outdent first if nested, otherwise revert to paragraph
       if (
         block.content === '' &&
         ['bullet', 'numbered', 'todo', 'quote'].includes(block.type)
       ) {
-        updateBlock(block.id, { type: 'paragraph' });
+        if ((block.indent || 0) > 0) {
+          updateBlock(block.id, { indent: (block.indent || 0) - 1 });
+        } else {
+          updateBlock(block.id, { type: 'paragraph', indent: 0 });
+        }
         return;
       }
 
@@ -736,7 +834,10 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
         ? block.type
         : 'paragraph';
 
-      const newBlk = createBlock(continueType, after, continueType === 'todo' ? { checked: false } : {});
+      const newBlk = createBlock(continueType, after, {
+        ...(continueType === 'todo' ? { checked: false } : {}),
+        ...(isOutlinerList(block) ? { indent: block.indent || 0 } : {}),
+      });
       pendingFocusRef.current = { id: newBlk.id, caret: 'start' };
 
       commitBlocks((prev) => {
@@ -925,6 +1026,53 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
     [blocks]
   );
 
+  const visibleBlockEntries = useMemo(() => {
+    // 1. Determine active zoom range (Workflowy-style Zoom-in)
+    let startRange = 0;
+    let endRange = blocks.length - 1;
+    let baseZoomIndent = 0;
+
+    if (zoomedBlockId) {
+      const zIdx = blocks.findIndex((b) => b.id === zoomedBlockId);
+      if (zIdx >= 0) {
+        startRange = zIdx;
+        endRange = getSubtreeEnd(blocks, zIdx);
+        baseZoomIndent = blocks[zIdx].indent || 0;
+      }
+    }
+
+    // 2. Skip descendants of any collapsed outliner parent
+    const result: Array<{
+      block: Block;
+      index: number;
+      hasChildren: boolean;
+      childCount: number;
+      displayIndent: number;
+    }> = [];
+
+    let skipUntil = -1;
+    for (let i = startRange; i <= endRange; i++) {
+      if (i <= skipUntil) continue;
+      const b = blocks[i];
+      const subEnd = getSubtreeEnd(blocks, i);
+      const childCount = subEnd - i;
+      const hasChildren = childCount > 0;
+      const displayIndent = isOutlinerList(b)
+        ? Math.max(0, (b.indent || 0) - baseZoomIndent)
+        : 0;
+      result.push({ block: b, index: i, hasChildren, childCount, displayIndent });
+      if (hasChildren && b.collapsed) {
+        skipUntil = subEnd;
+      }
+    }
+    return result;
+  }, [blocks, zoomedBlockId]);
+
+  const zoomedBlock = useMemo(
+    () => (zoomedBlockId ? blocks.find((b) => b.id === zoomedBlockId) || null : null),
+    [blocks, zoomedBlockId]
+  );
+
   return (
     <div
       onDragOver={(e) => {
@@ -1022,9 +1170,35 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
         </div>
       )}
 
+      {/* Outliner Zoom-in Breadcrumb Bar */}
+      {zoomedBlock && (
+        <div className="mb-4 flex items-center justify-between px-3.5 py-2 rounded-xl border border-blue-500/30 bg-blue-500/10 text-[13px]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setZoomedBlockId(null)}
+              className="text-blue-600 dark:text-blue-400 hover:underline font-medium shrink-0"
+            >
+              전체 문서
+            </button>
+            <ChevronRight size={14} className="text-[var(--text-muted)] shrink-0" />
+            <span className="font-semibold truncate">
+              {zoomedBlock.content || '제목 없는 항목'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setZoomedBlockId(null)}
+            className="px-2.5 py-1 rounded-md text-[12px] bg-[var(--bg-primary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] shrink-0"
+          >
+            전체 보기
+          </button>
+        </div>
+      )}
+
       {/* Blocks List */}
       <div className="space-y-1">
-        {blocks.map((block, index) => {
+        {visibleBlockEntries.map(({ block, index, hasChildren, childCount, displayIndent }) => {
           const isFocused = focusedBlockId === block.id;
           const isDragOver = dragOverBlockId === block.id && draggedBlockId !== block.id;
 
@@ -1168,6 +1342,18 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                     >
                       <ArrowDown size={13} /> 아래로 이동
                     </button>
+                    {hasChildren && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setZoomedBlockId(block.id);
+                          setBlockMenuId(null);
+                        }}
+                        className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)] text-blue-600 dark:text-blue-400"
+                      >
+                        <ChevronRight size={13} /> 이 항목으로 줌인
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1202,32 +1388,127 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                 )}
 
                 {block.type === 'bullet' && (
-                  <div className="flex items-start gap-2.5 pl-1">
-                    <span className="mt-[10px] w-1.5 h-1.5 rounded-full bg-[var(--text-primary)]/75 shrink-0" />
-                    <div className="flex-1 min-w-0">{renderEditableText()}</div>
+                  <div
+                    style={{ paddingLeft: `${displayIndent * 24}px` }}
+                    className="flex items-start gap-1.5"
+                  >
+                    {hasChildren ? (
+                      <button
+                        type="button"
+                        onClick={() => updateBlock(block.id, { collapsed: !block.collapsed })}
+                        className="mt-[5px] w-4 h-4 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] shrink-0"
+                        title="하위 항목 접기/펼치기 (Cmd+.)"
+                      >
+                        {block.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                      </button>
+                    ) : (
+                      <span className="w-4 shrink-0" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => hasChildren && setZoomedBlockId(block.id)}
+                      className={`mt-[7px] w-3.5 h-3.5 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                        hasChildren
+                          ? 'hover:bg-blue-500/20 cursor-pointer'
+                          : 'cursor-default'
+                      }`}
+                      title={hasChildren ? '클릭하여 이 항목으로 줌인' : ''}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          block.collapsed
+                            ? 'ring-2 ring-blue-500/50 bg-blue-500'
+                            : 'bg-[var(--text-primary)]/75'
+                        }`}
+                      />
+                    </button>
+                    <div className="flex-1 min-w-0 flex items-start gap-2">
+                      <div className="flex-1 min-w-0">{renderEditableText()}</div>
+                      {block.collapsed && childCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => updateBlock(block.id, { collapsed: false })}
+                          className="mt-1 px-1.5 py-0.5 rounded bg-[var(--bg-active)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
+                        >
+                          +{childCount}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
 
                 {block.type === 'numbered' && (
-                  <div className="flex items-start gap-2 pl-1">
+                  <div
+                    style={{ paddingLeft: `${displayIndent * 24}px` }}
+                    className="flex items-start gap-1.5"
+                  >
+                    {hasChildren ? (
+                      <button
+                        type="button"
+                        onClick={() => updateBlock(block.id, { collapsed: !block.collapsed })}
+                        className="mt-[5px] w-4 h-4 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] shrink-0"
+                        title="하위 항목 접기/펼치기 (Cmd+.)"
+                      >
+                        {block.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                      </button>
+                    ) : (
+                      <span className="w-4 shrink-0" />
+                    )}
                     <span className="mt-[1px] text-[15px] text-[var(--text-muted)] font-medium min-w-[20px] shrink-0">
                       {getNumberedIndex(index)}.
                     </span>
-                    <div className="flex-1 min-w-0">{renderEditableText()}</div>
+                    <div className="flex-1 min-w-0 flex items-start gap-2">
+                      <div className="flex-1 min-w-0">{renderEditableText()}</div>
+                      {block.collapsed && childCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => updateBlock(block.id, { collapsed: false })}
+                          className="mt-1 px-1.5 py-0.5 rounded bg-[var(--bg-active)] text-[11px] text-[var(--text-muted)] shrink-0"
+                        >
+                          +{childCount}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
 
                 {block.type === 'todo' && (
-                  <div className="flex items-start gap-2.5 pl-0.5">
+                  <div
+                    style={{ paddingLeft: `${displayIndent * 24}px` }}
+                    className="flex items-start gap-1.5"
+                  >
+                    {hasChildren ? (
+                      <button
+                        type="button"
+                        onClick={() => updateBlock(block.id, { collapsed: !block.collapsed })}
+                        className="mt-[5px] w-4 h-4 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] shrink-0"
+                        title="하위 항목 접기/펼치기 (Cmd+.)"
+                      >
+                        {block.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                      </button>
+                    ) : (
+                      <span className="w-4 shrink-0" />
+                    )}
                     <input
                       type="checkbox"
                       checked={Boolean(block.checked)}
                       onChange={(e) => updateBlock(block.id, { checked: e.target.checked })}
                       className="mt-[6px] w-4 h-4 rounded accent-blue-500 cursor-pointer shrink-0"
                     />
-                    <div className="flex-1 min-w-0">
-                      {renderEditableText(
-                        block.checked ? 'line-through text-[var(--text-muted)]' : ''
+                    <div className="flex-1 min-w-0 flex items-start gap-2">
+                      <div className="flex-1 min-w-0">
+                        {renderEditableText(
+                          block.checked ? 'line-through text-[var(--text-muted)]' : ''
+                        )}
+                      </div>
+                      {block.collapsed && childCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => updateBlock(block.id, { collapsed: false })}
+                          className="mt-1 px-1.5 py-0.5 rounded bg-[var(--bg-active)] text-[11px] text-[var(--text-muted)] shrink-0"
+                        >
+                          +{childCount}
+                        </button>
                       )}
                     </div>
                   </div>

@@ -279,6 +279,26 @@ export const storage = {
     return loadWebPages();
   },
 
+  async listFolders(): Promise<string[]> {
+    if (window.folio) {
+      return window.folio.listFolders();
+    }
+    const pages = loadWebPages();
+    const set = new Set<string>();
+    pages.forEach((p) => {
+      if (p.folder) set.add(p.folder);
+    });
+    return Array.from(set).sort();
+  },
+
+  async createFolder(relativePath: string): Promise<string[]> {
+    if (window.folio) {
+      return window.folio.createFolder(relativePath);
+    }
+    const existing = await storage.listFolders();
+    return Array.from(new Set([...existing, relativePath.trim()])).sort();
+  },
+
   async savePage(page: PageDoc): Promise<PageDoc> {
     if (window.folio) {
       return window.folio.savePage(page);

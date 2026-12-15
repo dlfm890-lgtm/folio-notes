@@ -20,6 +20,7 @@ import { QuickCaptureModal } from './components/QuickCaptureModal';
 
 export const App: React.FC = () => {
   const [pages, setPages] = useState<PageDoc[]>([]);
+  const [folders, setFolders] = useState<string[]>([]);
   const [activePageId, setActivePageId] = useState<string | null>(null);
   const [vaultInfo, setVaultInfo] = useState<VaultInfo>({
     vaultPath: '',
@@ -79,13 +80,15 @@ export const App: React.FC = () => {
   useEffect(() => {
     (async () => {
       try {
-        const [info, loaded, aiCfg, cloud] = await Promise.all([
+        const [info, loaded, loadedFolders, aiCfg, cloud] = await Promise.all([
           storage.getVaultInfo(),
           storage.listPages(),
+          storage.listFolders(),
           storage.getAISettings(),
           storage.getCloudStatus(),
         ]);
         setVaultInfo(info);
+        setFolders(loadedFolders);
         setAiSettings(aiCfg);
         setCloudStatus(cloud);
         setThemeMode(info.theme || 'system');
@@ -105,8 +108,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!window.folio?.onVaultChanged) return;
     const unsubscribe = window.folio.onVaultChanged(async () => {
-      const reloaded = await storage.listPages();
+      const [reloaded, reloadedFolders] = await Promise.all([
+        storage.listPages(),
+        storage.listFolders(),
+      ]);
       setPages(reloaded);
+      setFolders(reloadedFolders);
     });
     return unsubscribe;
   }, []);
@@ -226,7 +233,8 @@ export const App: React.FC = () => {
     async (
       parentId: string | null,
       type: 'page' | 'database' = 'page',
-      initialProps?: Partial<ItemProps>
+      initialProps?: Partial<ItemProps>,
+      folder = ''
     ): Promise<PageDoc> => {
       const nowIso = new Date().toISOString();
       const id = `${type === 'database' ? 'db' : 'pg'}_${Date.now().toString(36)}_${Math.random()
@@ -243,6 +251,7 @@ export const App: React.FC = () => {
         icon: type === 'database' ? '🗂️' : isDbChild ? '📌' : null,
         cover: type === 'database' ? 'gradient-aurora' : null,
         parentId,
+        folder: folder || parentPage?.folder || '',
         order: siblingCount,
         isFavorite: false,
         isTrashed: false,
@@ -362,6 +371,19 @@ export const App: React.FC = () => {
       const res = await storage.exportMarkdown(page, false);
       if (res) {
         showToast('마크다운(.md) 파일로 내보냈습니다.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleCreateFolder = useCallback(
+    async (relativePath: string) => {
+      try {
+        const nextFolders = await storage.createFolder(relativePath);
+        setFolders(nextFolders);
+        showToast(`폴더 생성됨: /${relativePath}`);
+      } catch (err: any) {
+        showToast(err?.message || '폴더를 생성할 수 없습니다.');
       }
     },
     [showToast]
@@ -745,6 +767,7 @@ export const App: React.FC = () => {
       {sidebarOpen && (
         <Sidebar
           pages={pages}
+          folders={folders}
           activePageId={activePageId}
           vaultInfo={vaultInfo}
           cloudStatus={cloudStatus}
@@ -759,8 +782,9 @@ export const App: React.FC = () => {
           onOpenDailyNote={handleOpenDailyNote}
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenCloudSync={() => setCloudOpen(true)}
-          onCreatePage={(parentId, type) => {
-            handleCreatePage(parentId, type);
+          onCreateFolder={handleCreateFolder}
+          onCreatePage={(parentId, type, folder) => {
+            handleCreatePage(parentId, type, undefined, folder);
           }}
           onRenamePage={(pageId, newTitle) => updatePageById(pageId, { title: newTitle })}
           onDuplicatePage={handleDuplicatePage}
@@ -852,6 +876,7 @@ export const App: React.FC = () => {
               <PageHeader
                 page={activePage}
                 parentDatabase={parentDatabase}
+                folders={folders}
                 onUpdatePage={(patch) => updatePageById(activePage.id, patch)}
                 onEnterTitle={() => setFocusEditorTick((t) => t + 1)}
               />

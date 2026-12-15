@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('folio', {
   chooseVaultFolder: () => ipcRenderer.invoke('vault:chooseFolder'),
   openInFinder: (filePath) => ipcRenderer.invoke('vault:openInFinder', filePath),
   listPages: () => ipcRenderer.invoke('vault:listPages'),
+  listFolders: () => ipcRenderer.invoke('vault:listFolders'),
+  createFolder: (relativePath) => ipcRenderer.invoke('vault:createFolder', relativePath),
   savePage: (page) => ipcRenderer.invoke('vault:savePage', page),
   deletePagePermanently: (pageId) => ipcRenderer.invoke('vault:deletePagePermanently', pageId),
   saveImageBuffer: (payload) => ipcRenderer.invoke('vault:saveImageBuffer', payload),

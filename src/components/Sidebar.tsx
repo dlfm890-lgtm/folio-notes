@@ -24,12 +24,15 @@ import {
   Zap,
   Hash,
   Palette,
+  Folder,
+  FolderPlus,
 } from 'lucide-react';
 import { CloudStatus, PageDoc, ThemeMode, VaultInfo } from '../types';
 import { THEME_PRESETS } from '../constants/presets';
 
 interface SidebarProps {
   pages: PageDoc[];
+  folders: string[];
   activePageId: string | null;
   vaultInfo: VaultInfo;
   cloudStatus: CloudStatus | null;
@@ -41,7 +44,8 @@ interface SidebarProps {
   onOpenDailyNote: () => void;
   onOpenQuickCapture: () => void;
   onOpenCloudSync: () => void;
-  onCreatePage: (parentId: string | null, type?: 'page' | 'database') => void;
+  onCreateFolder: (relativePath: string) => void;
+  onCreatePage: (parentId: string | null, type?: 'page' | 'database', folder?: string) => void;
   onRenamePage: (pageId: string, newTitle: string) => void;
   onDuplicatePage: (page: PageDoc) => void;
   onToggleFavorite: (page: PageDoc) => void;
@@ -59,6 +63,7 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   pages,
+  folders,
   activePageId,
   vaultInfo,
   cloudStatus,
@@ -69,6 +74,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenDailyNote,
   onOpenQuickCapture,
   onOpenCloudSync,
+  onCreateFolder,
   onCreatePage,
   onRenamePage,
   onDuplicatePage,
@@ -96,6 +102,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
 
   const activePages = useMemo(() => pages.filter((p) => !p.isTrashed), [pages]);
   const trashedPages = useMemo(() => pages.filter((p) => p.isTrashed), [pages]);
@@ -560,6 +569,118 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
           <div className="space-y-0.5">{renderTree('__root__', 0)}</div>
+        </div>
+
+        {/* Real OS Subfolders (Obsidian / LLM-wiki compatible) */}
+        <div className="px-2">
+          <div className="flex items-center justify-between px-1.5 pb-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
+              <Folder size={11} />
+              폴더 (OS 디렉토리)
+            </span>
+            <button
+              type="button"
+              onClick={() => setAddingFolder((v) => !v)}
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              title="실제 하위 폴더 생성 (예: AI/Wiki)"
+            >
+              <FolderPlus size={13} />
+            </button>
+          </div>
+
+          {addingFolder && (
+            <div className="px-1 pb-2 flex items-center gap-1">
+              <input
+                type="text"
+                autoFocus
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && newFolderName.trim()) {
+                    onCreateFolder(newFolderName.trim());
+                    setNewFolderName('');
+                    setAddingFolder(false);
+                  } else if (e.key === 'Escape') {
+                    setAddingFolder(false);
+                  }
+                }}
+                placeholder="폴더명 (예: LLM-Wiki)"
+                className="flex-1 min-w-0 px-2 py-1 rounded bg-[var(--bg-primary)] border border-blue-500 text-[12px] outline-none"
+              />
+            </div>
+          )}
+
+          {folders.length === 0 && !addingFolder ? (
+            <div className="px-2 py-1 text-[11.5px] text-[var(--text-muted)]/75">
+              `+`로 실제 폴더 생성 가능
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {folders.map((folderPath) => {
+                const folderPages = activePages.filter((p) => (p.folder || '') === folderPath);
+                const isOpen = Boolean(expandedFolders[folderPath]);
+                return (
+                  <div key={folderPath}>
+                    <div
+                      onClick={() =>
+                        setExpandedFolders((prev) => ({ ...prev, [folderPath]: !prev[folderPath] }))
+                      }
+                      className="group flex items-center justify-between gap-1 px-2 py-1 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer text-[13px]"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isOpen ? (
+                          <ChevronDown size={12} className="text-[var(--text-muted)] shrink-0" />
+                        ) : (
+                          <ChevronRight size={12} className="text-[var(--text-muted)] shrink-0" />
+                        )}
+                        <Folder size={13} className="text-amber-500 shrink-0" />
+                        <span className="truncate">{folderPath}</span>
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          {folderPages.length}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedFolders((prev) => ({ ...prev, [folderPath]: true }));
+                          onCreatePage(null, 'page', folderPath);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)]"
+                        title={`/${folderPath} 폴더에 새 페이지 만들기`}
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                    {isOpen && (
+                      <div className="ml-4 pl-2 border-l border-[var(--border-subtle)] space-y-0.5 my-0.5">
+                        {folderPages.length === 0 ? (
+                          <div className="px-2 py-1 text-[11.5px] text-[var(--text-muted)]">
+                            비어 있음
+                          </div>
+                        ) : (
+                          folderPages.map((fp) => (
+                            <div
+                              key={`fp-${fp.id}`}
+                              onClick={() => onSelectPage(fp.id)}
+                              className={`flex items-center gap-1.5 px-2 py-1 rounded-md cursor-pointer text-[12.5px] ${
+                                activePageId === fp.id
+                                  ? 'bg-[var(--bg-active)] font-medium'
+                                  : 'hover:bg-[var(--bg-hover)] text-[var(--text-primary)]/85'
+                              }`}
+                            >
+                              <span>{fp.icon || '📄'}</span>
+                              <span className="truncate">{fp.title || '제목 없음'}</span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Tags Browser */}

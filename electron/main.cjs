@@ -351,7 +351,7 @@ function startVaultWatcher() {
   if (!config.vaultPath || !fs.existsSync(config.vaultPath)) return;
 
   try {
-    vaultWatcher = fs.watch(config.vaultPath, { persistent: false }, (_eventType, filename) => {
+    vaultWatcher = fs.watch(config.vaultPath, { recursive: true, persistent: false }, (_eventType, filename) => {
       if (!filename || !filename.endsWith('.md')) return;
       // Ignore events caused by Folio's own disk writes within the last 1.2s
       if (Date.now() - lastSelfWriteAt < 1200) return;
@@ -577,14 +577,66 @@ const workspace = {
   }
 }
 
-function scanDirectory(dirPath, isTrashedDir) {
+const IGNORED_VAULT_DIRS = new Set(['_assets', '.trash', '.history', '.git', 'node_modules']);
+
+const KNOWN_FM_KEYS = new Set([
+  'id',
+  'title',
+  'icon',
+  'cover',
+  'parentId',
+  'order',
+  'isFavorite',
+  'isTrashed',
+  'trashedAt',
+  'type',
+  'fontStyle',
+  'fullWidth',
+  'dbSchema',
+  'props',
+  'createdAt',
+  'updatedAt',
+]);
+
+function normalizeRelativeFolder(folderStr) {
+  if (!folderStr) return '';
+  return String(folderStr)
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((seg) => sanitizeFilename(seg))
+    .filter((seg) => seg && seg !== '.' && seg !== '..' && !IGNORED_VAULT_DIRS.has(seg))
+    .join('/');
+}
+
+function listAllFolders(baseDir = config.vaultPath, relPrefix = '') {
+  if (!fs.existsSync(baseDir)) return [];
+  const results = [];
+  const entries = fs.readdirSync(baseDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (entry.name.startsWith('.') || IGNORED_VAULT_DIRS.has(entry.name)) continue;
+    const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    results.push(rel);
+    results.push(...listAllFolders(path.join(baseDir, entry.name), rel));
+  }
+  return results.sort((a, b) => a.localeCompare(b));
+}
+
+function scanDirectory(dirPath, isTrashedDir, relFolder = '') {
   if (!fs.existsSync(dirPath)) return [];
   const entries = fs.readdirSync(dirPath, { withFileTypes: true });
   const pages = [];
 
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
     const fullPath = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      if (!isTrashedDir && !entry.name.startsWith('.') && !IGNORED_VAULT_DIRS.has(entry.name)) {
+        const nextRel = relFolder ? `${relFolder}/${entry.name}` : entry.name;
+        pages.push(...scanDirectory(fullPath, false, nextRel));
+      }
+      continue;
+    }
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
     try {
       const raw = fs.readFileSync(fullPath, 'utf-8');
       const parsed = matter(raw);
@@ -596,6 +648,13 @@ function scanDirectory(dirPath, isTrashedDir) {
       if (!id) {
         id = `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
         needsRewrite = true;
+      }
+
+      // Extract any universal top-level custom YAML keys (Obsidian / LLM-wiki compatible)
+      const yamlMeta = {};
+      for (const [k, v] of Object.entries(data)) {
+        if (KNOWN_FM_KEYS.has(k) || v === undefined || v === null) continue;
+        yamlMeta[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
       }
 
       const fallbackTitle = entry.name.replace(/\.md$/i, '');
@@ -614,6 +673,8 @@ function scanDirectory(dirPath, isTrashedDir) {
         fullWidth: Boolean(data.fullWidth),
         dbSchema: data.dbSchema ?? undefined,
         props: data.props ?? undefined,
+        yamlMeta: Object.keys(yamlMeta).length > 0 ? yamlMeta : undefined,
+        folder: isTrashedDir ? '' : relFolder,
         content: parsed.content.replace(/^\n/, ''),
         filePath: fullPath,
         fileName: entry.name,
@@ -622,8 +683,8 @@ function scanDirectory(dirPath, isTrashedDir) {
       };
 
       if (needsRewrite) {
-        const { content, filePath: _fp, fileName: _fn, ...fm } = page;
-        writeMarkdownFile(fullPath, fm, content);
+        const { content, filePath: _fp, fileName: _fn, folder: _f, yamlMeta: ym, ...fm } = page;
+        writeMarkdownFile(fullPath, { ...fm, ...(ym || {}) }, content);
       }
 
       pages.push(page);
@@ -645,31 +706,47 @@ function listAllPages() {
   });
 }
 
-function findFileById(pageId) {
-  const dirs = [config.vaultPath, path.join(config.vaultPath, '.trash')];
-  for (const dir of dirs) {
-    if (!fs.existsSync(dir)) continue;
-    for (const file of fs.readdirSync(dir)) {
-      if (!file.endsWith('.md')) continue;
-      const fullPath = path.join(dir, file);
-      try {
-        const parsed = matter(fs.readFileSync(fullPath, 'utf-8'));
-        if (parsed.data && parsed.data.id === pageId) {
-          return fullPath;
-        }
-      } catch {
-        // ignore unreadable file
+function findFileByIdInDir(dir, pageId, recursive) {
+  if (!fs.existsSync(dir)) return null;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (recursive && !entry.name.startsWith('.') && !IGNORED_VAULT_DIRS.has(entry.name)) {
+        const found = findFileByIdInDir(fullPath, pageId, true);
+        if (found) return found;
       }
+      continue;
+    }
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    try {
+      const parsed = matter(fs.readFileSync(fullPath, 'utf-8'));
+      if (parsed.data && parsed.data.id === pageId) {
+        return fullPath;
+      }
+    } catch {
+      // ignore unreadable file
     }
   }
   return null;
 }
 
+function findFileById(pageId) {
+  return (
+    findFileByIdInDir(config.vaultPath, pageId, true) ||
+    findFileByIdInDir(path.join(config.vaultPath, '.trash'), pageId, false)
+  );
+}
+
 function savePageToDisk(page) {
   ensureVaultStructure(config.vaultPath);
+  const cleanFolder = normalizeRelativeFolder(page.folder || '');
   const targetDir = page.isTrashed
     ? path.join(config.vaultPath, '.trash')
+    : cleanFolder
+    ? path.join(config.vaultPath, cleanFolder)
     : config.vaultPath;
+
+  fs.mkdirSync(targetDir, { recursive: true });
 
   const existingPath =
     page.filePath && fs.existsSync(page.filePath)
@@ -712,6 +789,13 @@ function savePageToDisk(page) {
   };
   if (page.dbSchema) frontmatter.dbSchema = page.dbSchema;
   if (page.props) frontmatter.props = page.props;
+  if (page.yamlMeta && typeof page.yamlMeta === 'object') {
+    for (const [k, v] of Object.entries(page.yamlMeta)) {
+      const key = String(k).trim();
+      if (!key || KNOWN_FM_KEYS.has(key)) continue;
+      frontmatter[key] = v;
+    }
+  }
 
   writeMarkdownFile(targetPath, frontmatter, page.content || '');
   savePageSnapshot(page, false);
@@ -1379,6 +1463,16 @@ ipcMain.handle('vault:openInFinder', async (_e, filePath) => {
 });
 
 ipcMain.handle('vault:listPages', () => listAllPages());
+
+ipcMain.handle('vault:listFolders', () => listAllFolders());
+
+ipcMain.handle('vault:createFolder', (_e, relativePath) => {
+  const clean = normalizeRelativeFolder(relativePath);
+  if (!clean) throw new Error('올바른 폴더 이름을 입력해 주세요.');
+  const fullPath = path.join(config.vaultPath, clean);
+  fs.mkdirSync(fullPath, { recursive: true });
+  return listAllFolders();
+});
 
 ipcMain.handle('vault:savePage', (_e, page) => savePageToDisk(page));
 

@@ -49,6 +49,8 @@ export interface PageDoc {
   fullWidth?: boolean;
   dbSchema?: DatabaseSchema;
   props?: ItemProps;
+  yamlMeta?: Record<string, string>; // Universal top-level custom YAML frontmatter properties
+  folder?: string;                   // Relative OS subfolder path inside vault (e.g. "AI/Wiki")
   content: string; // Raw Markdown body
   filePath?: string;
   fileName?: string;
@@ -78,6 +80,8 @@ export interface Block {
   id: string;
   type: BlockType;
   content: string;
+  indent?: number;         // Outliner nesting level (0..6) for bullet/numbered/todo
+  collapsed?: boolean;     // Outliner subtree fold state
   checked?: boolean;       // todo
   language?: string;       // code
   calloutIcon?: string;    // callout
@@ -199,6 +203,8 @@ export interface FolioBridge {
   chooseVaultFolder: () => Promise<{ vaultPath: string; vaultName: string; pages: PageDoc[] } | null>;
   openInFinder: (filePath?: string) => Promise<boolean>;
   listPages: () => Promise<PageDoc[]>;
+  listFolders: () => Promise<string[]>;
+  createFolder: (relativePath: string) => Promise<string[]>;
   savePage: (page: PageDoc) => Promise<PageDoc>;
   deletePagePermanently: (pageId: string) => Promise<boolean>;
   saveImageBuffer: (payload: { base64: string; ext: string; originalName: string }) => Promise<{ relativePath: string; url: string }>;

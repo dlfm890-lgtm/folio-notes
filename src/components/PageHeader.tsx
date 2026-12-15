@@ -1,5 +1,18 @@
 import React, { useState } from 'react';
-import { Image, Smile, X, Upload, Calendar, Flag, Tag, CheckCircle2, Circle } from 'lucide-react';
+import {
+  Image,
+  Smile,
+  X,
+  Upload,
+  Calendar,
+  Flag,
+  Tag,
+  CheckCircle2,
+  Circle,
+  ListPlus,
+  Plus,
+  Folder,
+} from 'lucide-react';
 import { DatabaseSchema, ItemProps, PageDoc } from '../types';
 import {
   COVER_PRESETS,
@@ -14,6 +27,7 @@ import { storage } from '../utils/storage';
 interface PageHeaderProps {
   page: PageDoc;
   parentDatabase?: PageDoc | null;
+  folders?: string[];
   compact?: boolean;
   onUpdatePage: (patch: Partial<PageDoc>) => void;
   onEnterTitle?: () => void;
@@ -22,6 +36,7 @@ interface PageHeaderProps {
 export const PageHeader: React.FC<PageHeaderProps> = ({
   page,
   parentDatabase,
+  folders = [],
   compact = false,
   onUpdatePage,
   onEnterTitle,
@@ -29,6 +44,9 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [coverOpen, setCoverOpen] = useState(false);
   const [tagInput, setTagInput] = useState('');
+  const [yamlOpen, setYamlOpen] = useState(false);
+  const [newYamlKey, setNewYamlKey] = useState('');
+  const [newYamlVal, setNewYamlVal] = useState('');
 
   const coverPreset = COVER_PRESETS.find((c) => c.id === page.cover);
   const isCustomCoverImage = page.cover && !coverPreset;
@@ -199,6 +217,36 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
               커버 추가
             </button>
           )}
+          {!compact && (
+            <button
+              type="button"
+              onClick={() => setYamlOpen((v) => !v)}
+              className="flex items-center gap-1 px-2 py-0.5 rounded text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+            >
+              <ListPlus size={13} />
+              YAML 속성
+            </button>
+          )}
+          {!compact && folders.length > 0 && (
+            <label className="flex items-center gap-1 px-2 py-0.5 rounded text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer">
+              <Folder size={12} />
+              <select
+                value={page.folder || ''}
+                onChange={(e) => onUpdatePage({ folder: e.target.value })}
+                className="bg-transparent outline-none cursor-pointer text-[12px]"
+                title="실제 OS 저장 폴더 변경"
+              >
+                <option value="" className="bg-[var(--bg-elevated)]">
+                  / (루트)
+                </option>
+                {folders.map((f) => (
+                  <option key={f} value={f} className="bg-[var(--bg-elevated)]">
+                    /{f}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
 
         {/* Emoji Picker Popover */}
@@ -256,6 +304,102 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
             compact ? 'text-[26px]' : 'text-[34px]'
           } leading-tight mb-3`}
         />
+
+        {/* Universal YAML Frontmatter Properties Panel (Obsidian / LLM-wiki compatible) */}
+        {!compact && (yamlOpen || (page.yamlMeta && Object.keys(page.yamlMeta).length > 0)) && (
+          <div className="mb-4 py-3 px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 space-y-2 text-[12.5px]">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              <span>YAML Properties (Frontmatter)</span>
+              {yamlOpen && (
+                <button
+                  type="button"
+                  onClick={() => setYamlOpen(false)}
+                  className="hover:text-[var(--text-primary)]"
+                >
+                  접기
+                </button>
+              )}
+            </div>
+
+            {Object.entries(page.yamlMeta || {}).map(([k, v]) => (
+              <div key={k} className="grid grid-cols-[120px_1fr_auto] items-center gap-2">
+                <span className="font-mono text-[12px] text-[var(--text-muted)] truncate">{k}</span>
+                <input
+                  type="text"
+                  value={v}
+                  onChange={(e) =>
+                    onUpdatePage({
+                      yamlMeta: { ...(page.yamlMeta || {}), [k]: e.target.value },
+                    })
+                  }
+                  className="px-2 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 text-[12.5px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = { ...(page.yamlMeta || {}) };
+                    delete next[k];
+                    onUpdatePage({
+                      yamlMeta: Object.keys(next).length > 0 ? next : undefined,
+                    });
+                  }}
+                  className="p-1 rounded text-[var(--text-muted)] hover:text-rose-500"
+                  title="속성 삭제"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+
+            <div className="flex items-center gap-1.5 pt-1">
+              <input
+                type="text"
+                value={newYamlKey}
+                onChange={(e) => setNewYamlKey(e.target.value)}
+                placeholder="키 (예: author, category)"
+                className="w-36 px-2 py-1 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 font-mono text-[12px]"
+              />
+              <input
+                type="text"
+                value={newYamlVal}
+                onChange={(e) => setNewYamlVal(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && newYamlKey.trim()) {
+                    e.preventDefault();
+                    onUpdatePage({
+                      yamlMeta: {
+                        ...(page.yamlMeta || {}),
+                        [newYamlKey.trim()]: newYamlVal.trim(),
+                      },
+                    });
+                    setNewYamlKey('');
+                    setNewYamlVal('');
+                  }
+                }}
+                placeholder="값 입력 후 Enter..."
+                className="flex-1 px-2 py-1 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 text-[12px]"
+              />
+              <button
+                type="button"
+                disabled={!newYamlKey.trim()}
+                onClick={() => {
+                  if (!newYamlKey.trim()) return;
+                  onUpdatePage({
+                    yamlMeta: {
+                      ...(page.yamlMeta || {}),
+                      [newYamlKey.trim()]: newYamlVal.trim(),
+                    },
+                  });
+                  setNewYamlKey('');
+                  setNewYamlVal('');
+                }}
+                className="px-2.5 py-1 rounded-md bg-[var(--bg-active)] hover:bg-blue-600 hover:text-white text-[12px] flex items-center gap-1 disabled:opacity-40"
+              >
+                <Plus size={12} /> 추가
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Database Item Properties Panel (when page belongs to a database) */}
         {(parentDatabase || page.props) && (
