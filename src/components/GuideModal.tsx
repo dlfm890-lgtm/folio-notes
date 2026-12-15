@@ -17,6 +17,7 @@ interface GuideModalProps {
   onClose: () => void;
   onOpenAISettings: () => void;
   onOpenCloudSync: () => void;
+  onOpenOnboarding?: () => void;
 }
 
 type GuideTab = 'start' | 'ai' | 'dictation' | 'folders' | 'cloud';
@@ -26,6 +27,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
   onClose,
   onOpenAISettings,
   onOpenCloudSync,
+  onOpenOnboarding,
 }) => {
   const [tab, setTab] = useState<GuideTab>('ai');
 
@@ -57,6 +59,19 @@ export const GuideModal: React.FC<GuideModalProps> = ({
           <div className="flex items-center gap-2 font-semibold text-[15px]">
             <BookOpen size={17} className="text-blue-500" />
             <span>Folio 사용 가이드</span>
+            {onOpenOnboarding && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenOnboarding();
+                }}
+                className="ml-2 px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-600 dark:text-violet-400 text-[11.5px] font-medium flex items-center gap-1"
+              >
+                <Sparkles size={12} />
+                애니메이션 시작 가이드 보기
+              </button>
+            )}
           </div>
           <button
             type="button"

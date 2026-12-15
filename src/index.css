@@ -182,6 +182,46 @@ body,
   font-family: 'SF Mono', 'D2Coding', 'NanumGothicCoding', Menlo, Monaco, Consolas, 'Courier New', monospace;
 }
 
+/* Onboarding & Update Modal Animations */
+@keyframes folioFadeUp {
+  0% { opacity: 0; transform: translateY(10px) scale(0.98); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes folioFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes folioWave {
+  0%, 100% { transform: scaleY(0.35); opacity: 0.6; }
+  50% { transform: scaleY(1); opacity: 1; }
+}
+
+@keyframes folioPulseLine {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+.animate-folio-fade-up {
+  animation: folioFadeUp 0.34s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-folio-float {
+  animation: folioFloat 3.2s ease-in-out infinite;
+}
+
+.animate-folio-wave {
+  animation: folioWave 1.1s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.animate-folio-flow {
+  background: linear-gradient(90deg, rgba(59,130,246,0.15), rgba(139,92,246,0.85), rgba(16,185,129,0.85), rgba(59,130,246,0.15));
+  background-size: 200% 100%;
+  animation: folioPulseLine 2.2s linear infinite;
+}
+
 /* Inline code styling inside rendered markdown preview */
 .inline-md-code {
   font-family: 'SF Mono', Menlo, Monaco, Consolas, monospace;

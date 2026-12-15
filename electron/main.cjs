@@ -11,6 +11,7 @@ const {
   systemPreferences,
   globalShortcut,
   clipboard,
+  Notification,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -2529,6 +2530,8 @@ function compareSemver(a, b) {
   return 0;
 }
 
+let lastNotifiedUpdateVersion = '';
+
 ipcMain.handle('app:checkUpdate', async () => {
   const currentVersion = app.getVersion();
   try {
@@ -2573,15 +2576,34 @@ ipcMain.handle('app:checkUpdate', async () => {
       matchedAsset = assets.find((a) => /\.dmg$/i.test(a.name || ''));
     }
 
+    const releaseUrl = data.html_url || GITHUB_RELEASES_URL;
+    const downloadUrl = matchedAsset?.browser_download_url || releaseUrl;
+
+    if (hasUpdate && lastNotifiedUpdateVersion !== latestVersion && Notification.isSupported()) {
+      lastNotifiedUpdateVersion = latestVersion;
+      try {
+        const notif = new Notification({
+          title: `Folio v${latestVersion} 업데이트 출시`,
+          body: `현재 v${currentVersion} → 최신 v${latestVersion}으로 업데이트할 수 있습니다. 클릭하여 다운로드하세요.`,
+        });
+        notif.on('click', () => {
+          shell.openExternal(releaseUrl);
+        });
+        notif.show();
+      } catch {
+        // ignore notification errors
+      }
+    }
+
     return {
       currentVersion,
       latestVersion,
       hasUpdate,
-      releaseUrl: data.html_url || GITHUB_RELEASES_URL,
+      releaseUrl,
       releaseName: data.name || `v${latestVersion}`,
       releaseNotes: String(data.body || '').slice(0, 1200),
       publishedAt: data.published_at || null,
-      downloadUrl: matchedAsset?.browser_download_url || data.html_url || GITHUB_RELEASES_URL,
+      downloadUrl,
     };
   } catch (err) {
     return {

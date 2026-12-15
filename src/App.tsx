@@ -19,6 +19,10 @@ import { HistoryModal } from './components/HistoryModal';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
 import { GuideModal } from './components/GuideModal';
 import { AgentBridgeModal } from './components/AgentBridgeModal';
+import { OnboardingModal } from './components/OnboardingModal';
+import { UpdateModal } from './components/UpdateModal';
+
+const ONBOARDING_STORAGE_KEY = 'folio_onboarding_seen_v1';
 
 function getLocalDateString(date = new Date()): string {
   const y = date.getFullYear();
@@ -52,8 +56,10 @@ export const App: React.FC = () => {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [agentBridgeOpen, setAgentBridgeOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
@@ -118,30 +124,51 @@ export const App: React.FC = () => {
     })();
   }, []);
 
-  // Silent startup check for newer GitHub releases
+  // Auto-open animated Onboarding Guide on first launch
+  useEffect(() => {
+    if (loading) return;
+    try {
+      const seen = localStorage.getItem(ONBOARDING_STORAGE_KEY);
+      if (!seen) {
+        const t = setTimeout(() => setOnboardingOpen(true), 350);
+        return () => clearTimeout(t);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [loading]);
+
+  // Automatic startup & periodic (every 2h) check for newer GitHub releases
   useEffect(() => {
     if (!storage.isElectron()) return;
     let active = true;
-    const timer = setTimeout(() => {
+    const runCheck = () => {
       storage
         .checkForUpdates()
         .then((res) => {
           if (active && res && !res.error) {
             setUpdateInfo(res);
+            if (res.hasUpdate) {
+              setUpdateBannerDismissed(false);
+              setUpdateModalOpen(true);
+            }
           }
         })
         .catch(() => {});
-    }, 2500);
+    };
+    const initialTimer = setTimeout(runCheck, 1500);
+    const intervalTimer = setInterval(runCheck, 2 * 60 * 60 * 1000);
     return () => {
       active = false;
-      clearTimeout(timer);
+      clearTimeout(initialTimer);
+      clearInterval(intervalTimer);
     };
   }, []);
 
   const handleCheckUpdate = useCallback(async () => {
     if (checkingUpdate) return;
     if (updateInfo?.hasUpdate) {
-      storage.openExternal(updateInfo.releaseUrl);
+      setUpdateModalOpen(true);
       return;
     }
     setCheckingUpdate(true);
@@ -152,7 +179,7 @@ export const App: React.FC = () => {
         showToast(`업데이트 확인 실패: ${res.error}`);
       } else if (res.hasUpdate) {
         setUpdateBannerDismissed(false);
-        showToast(`새 버전 v${res.latestVersion}이 GitHub에 출시되었습니다!`);
+        setUpdateModalOpen(true);
       } else {
         showToast(`현재 최신 버전(v${res.currentVersion})을 사용 중입니다.`);
       }
@@ -1191,6 +1218,32 @@ export const App: React.FC = () => {
         onClose={() => setGuideOpen(false)}
         onOpenAISettings={() => setSettingsOpen(true)}
         onOpenCloudSync={() => setCloudOpen(true)}
+        onOpenOnboarding={() => setOnboardingOpen(true)}
+      />
+
+      {/* Animated Startup Onboarding Guide Modal */}
+      <OnboardingModal
+        open={onboardingOpen}
+        onClose={(dontShowAgain) => {
+          setOnboardingOpen(false);
+          if (dontShowAgain) {
+            try {
+              localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+            } catch {
+              // ignore
+            }
+          }
+        }}
+        onOpenAISettings={() => setSettingsOpen(true)}
+        onOpenAgentBridge={() => setAgentBridgeOpen(true)}
+        onOpenCloudSync={() => setCloudOpen(true)}
+      />
+
+      {/* Automatic Update Available Popup Modal */}
+      <UpdateModal
+        open={updateModalOpen}
+        updateInfo={updateInfo}
+        onClose={() => setUpdateModalOpen(false)}
       />
 
       {/* External AI Agent & Calendar (.ics) Bridge Modal */}
