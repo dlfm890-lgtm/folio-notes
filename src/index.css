@@ -163,6 +163,25 @@ body,
   background: rgba(128, 128, 128, 0.4);
 }
 
+/* Page font style presets (macOS + Windows Korean & Latin support) */
+.folio-font-sans,
+.folio-font-sans input,
+.folio-font-sans textarea {
+  font-family: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Pretendard', 'Segoe UI', Roboto, sans-serif;
+}
+
+.folio-font-serif,
+.folio-font-serif input,
+.folio-font-serif textarea {
+  font-family: 'AppleMyungjo', 'Nanum Myeongjo', 'Batang', 'Gungsuh', Georgia, Cambria, 'Times New Roman', serif;
+}
+
+.folio-font-mono,
+.folio-font-mono input,
+.folio-font-mono textarea {
+  font-family: 'SF Mono', 'D2Coding', 'NanumGothicCoding', Menlo, Monaco, Consolas, 'Courier New', monospace;
+}
+
 /* Inline code styling inside rendered markdown preview */
 .inline-md-code {
   font-family: 'SF Mono', Menlo, Monaco, Consolas, monospace;

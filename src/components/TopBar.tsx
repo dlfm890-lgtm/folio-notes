@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   PanelLeft,
   Star,
@@ -16,7 +17,7 @@ import {
   FileDown,
 } from 'lucide-react';
 import { PageDoc, PageFontStyle } from '../types';
-import { fmtShortcut } from '../utils/platform';
+import { fmtShortcut, isWindowsPlatform } from '../utils/platform';
 
 interface TopBarProps {
   sidebarOpen: boolean;
@@ -64,6 +65,19 @@ export const TopBar: React.FC<TopBarProps> = ({
   onTrashPage,
 }) => {
   const [styleOpen, setStyleOpen] = useState(false);
+  const [stylePos, setStylePos] = useState<{ top: number; right: number }>({ top: 48, right: 16 });
+  const styleBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const toggleStyleMenu = () => {
+    if (!styleOpen && styleBtnRef.current) {
+      const rect = styleBtnRef.current.getBoundingClientRect();
+      setStylePos({
+        top: rect.bottom + 6,
+        right: Math.max(12, window.innerWidth - rect.right),
+      });
+    }
+    setStyleOpen((v) => !v);
+  };
 
   const headings = useMemo(() => {
     if (!page?.content) return [];
@@ -76,7 +90,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [page?.content]);
   return (
     <header
-      className={`app-drag h-11 shrink-0 flex items-center justify-between px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 backdrop-blur-sm select-none ${
+      className={`app-drag relative z-30 h-11 shrink-0 flex items-center justify-between px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 backdrop-blur-sm select-none ${
         sidebarOpen || window.folio?.platform === 'win32' ? '' : 'pl-[78px]'
       }`}
     >
@@ -188,8 +202,9 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <div className="relative">
             <button
+              ref={styleBtnRef}
               type="button"
-              onClick={() => setStyleOpen((v) => !v)}
+              onClick={toggleStyleMenu}
               className={`p-1.5 rounded-md transition-colors ${
                 styleOpen
                   ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
@@ -200,70 +215,80 @@ export const TopBar: React.FC<TopBarProps> = ({
               <Type size={15} />
             </button>
 
-            {styleOpen && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setStyleOpen(false)} />
-                <div className="absolute right-0 top-9 z-40 w-64 p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl space-y-3 text-[12.5px]">
-                  <div>
-                    <div className="text-[11px] font-semibold text-[var(--text-muted)] mb-1.5">
-                      글꼴 스타일
-                    </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      {(
-                        [
-                          { id: 'sans', label: '기본', cls: 'font-sans' },
-                          { id: 'serif', label: '명조', cls: 'font-serif' },
-                          { id: 'mono', label: '고정폭', cls: 'font-mono' },
-                        ] as const
-                      ).map((f) => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => onUpdatePageStyle({ fontStyle: f.id })}
-                          className={`py-1.5 rounded-lg border text-center ${f.cls} ${
-                            (page.fontStyle || 'sans') === f.id
-                              ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400 font-semibold'
-                              : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
-                          }`}
-                        >
-                          <div className="text-[14px]">Ag</div>
-                          <div className="text-[11px]">{f.label}</div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <label className="flex items-center justify-between cursor-pointer pt-1 border-t border-[var(--border-subtle)]">
-                    <span>전체 너비로 보기</span>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(page.fullWidth)}
-                      onChange={(e) => onUpdatePageStyle({ fullWidth: e.target.checked })}
-                      className="rounded accent-blue-500 w-4 h-4"
-                    />
-                  </label>
-
-                  {headings.length > 0 && (
-                    <div className="pt-2 border-t border-[var(--border-subtle)]">
-                      <div className="text-[11px] font-semibold text-[var(--text-muted)] mb-1">
-                        문서 목차
+            {styleOpen &&
+              createPortal(
+                <>
+                  <div
+                    className="fixed inset-0 z-[9990]"
+                    onClick={() => setStyleOpen(false)}
+                  />
+                  <div
+                    style={{ top: stylePos.top, right: stylePos.right }}
+                    className="fixed z-[9999] w-64 p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xl space-y-3 text-[12.5px]"
+                  >
+                    <div>
+                      <div className="text-[11px] font-semibold text-[var(--text-muted)] mb-1.5">
+                        글꼴 스타일
                       </div>
-                      <div className="max-h-40 overflow-y-auto space-y-1">
-                        {headings.map((h, i) => (
-                          <div
-                            key={i}
-                            style={{ paddingLeft: `${(h.level - 1) * 10}px` }}
-                            className="text-[12px] truncate text-[var(--text-primary)]/85"
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'sans', label: '기본', cls: 'folio-font-sans' },
+                            { id: 'serif', label: '명조', cls: 'folio-font-serif' },
+                            { id: 'mono', label: '고정폭', cls: 'folio-font-mono' },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => {
+                              onUpdatePageStyle({ fontStyle: f.id });
+                            }}
+                            className={`py-2 rounded-lg border text-center transition-colors ${f.cls} ${
+                              (page.fontStyle || 'sans') === f.id
+                                ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold'
+                                : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                            }`}
                           >
-                            {h.text}
-                          </div>
+                            <div className="text-[15px] leading-tight">가Ag</div>
+                            <div className="text-[11px] mt-0.5">{f.label}</div>
+                          </button>
                         ))}
                       </div>
                     </div>
-                  )}
-                </div>
-              </>
-            )}
+
+                    <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-[var(--border-subtle)]">
+                      <span>전체 너비로 보기</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(page.fullWidth)}
+                        onChange={(e) => onUpdatePageStyle({ fullWidth: e.target.checked })}
+                        className="rounded accent-blue-500 w-4 h-4"
+                      />
+                    </label>
+
+                    {headings.length > 0 && (
+                      <div className="pt-2 border-t border-[var(--border-subtle)]">
+                        <div className="text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                          문서 목차
+                        </div>
+                        <div className="max-h-40 overflow-y-auto space-y-1">
+                          {headings.map((h, i) => (
+                            <div
+                              key={i}
+                              style={{ paddingLeft: `${(h.level - 1) * 10}px` }}
+                              className="text-[12px] truncate text-[var(--text-primary)]/85"
+                            >
+                              {h.text}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>,
+                document.body
+              )}
           </div>
 
           <button
@@ -309,7 +334,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onOpenInFinder}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            title="Finder에서 파일 보기"
+            title={isWindowsPlatform() ? '탐색기에서 파일 보기' : 'Finder에서 파일 보기'}
           >
             <FolderOpen size={15} />
           </button>

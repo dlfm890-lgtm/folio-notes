@@ -1010,10 +1010,10 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
   const fontCls =
     fontStyle === 'serif'
-      ? 'font-serif'
+      ? 'folio-font-serif'
       : fontStyle === 'mono'
-      ? 'font-mono'
-      : 'font-sans';
+      ? 'folio-font-mono'
+      : 'folio-font-sans';
 
   const todoStats = useMemo(() => {
     const todos = blocks.filter((b) => b.type === 'todo');

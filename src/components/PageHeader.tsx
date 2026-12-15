@@ -175,10 +175,10 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
             : 'max-w-[780px] mx-auto px-12 pt-8'
         } ${
           page.fontStyle === 'serif'
-            ? 'font-serif'
+            ? 'folio-font-serif'
             : page.fontStyle === 'mono'
-            ? 'font-mono'
-            : 'font-sans'
+            ? 'folio-font-mono'
+            : 'folio-font-sans'
         }`}
       >
         {/* Icon */}
