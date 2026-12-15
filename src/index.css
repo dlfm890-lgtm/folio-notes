@@ -1,0 +1,197 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-primary: #ffffff;
+  --bg-sidebar: #f7f7f5;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(55, 53, 47, 0.06);
+  --bg-active: rgba(55, 53, 47, 0.09);
+  --border-subtle: rgba(55, 53, 47, 0.1);
+  --text-primary: #2f2e2b;
+  --text-muted: #787774;
+  --accent: #2383e2;
+}
+
+.dark {
+  --bg-primary: #191919;
+  --bg-sidebar: #202020;
+  --bg-elevated: #252525;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --text-primary: rgba(255, 255, 255, 0.88);
+  --text-muted: rgba(255, 255, 255, 0.46);
+  --accent: #529cca;
+}
+
+/* ===== 계절 테마 (Seasons) ===== */
+[data-theme='spring'] {
+  --bg-primary: #fff9fb;
+  --bg-sidebar: #fbeff4;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(224, 93, 141, 0.08);
+  --bg-active: rgba(224, 93, 141, 0.14);
+  --border-subtle: rgba(190, 95, 130, 0.15);
+  --text-primary: #3b2630;
+  --text-muted: #8a6475;
+  --accent: #e05d8d;
+}
+
+[data-theme='summer'] {
+  --bg-primary: #f5fbfc;
+  --bg-sidebar: #e6f4f6;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(13, 148, 136, 0.08);
+  --bg-active: rgba(13, 148, 136, 0.14);
+  --border-subtle: rgba(15, 118, 110, 0.14);
+  --text-primary: #173539;
+  --text-muted: #527a80;
+  --accent: #0d9488;
+}
+
+[data-theme='autumn'] {
+  --bg-primary: #fcf8f2;
+  --bg-sidebar: #f3e9dc;
+  --bg-elevated: #fffcf7;
+  --bg-hover: rgba(200, 100, 40, 0.08);
+  --bg-active: rgba(200, 100, 40, 0.14);
+  --border-subtle: rgba(146, 86, 44, 0.16);
+  --text-primary: #3b2a1e;
+  --text-muted: #846954;
+  --accent: #c86428;
+}
+
+[data-theme='winter'] {
+  --bg-primary: #121822;
+  --bg-sidebar: #17202e;
+  --bg-elevated: #1c2738;
+  --bg-hover: rgba(147, 197, 253, 0.08);
+  --bg-active: rgba(147, 197, 253, 0.14);
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --text-primary: #e8f1fb;
+  --text-muted: #8da2bd;
+  --accent: #60a5fa;
+}
+
+/* ===== 날씨 테마 (Weather) ===== */
+[data-theme='sunny'] {
+  --bg-primary: #fffdf6;
+  --bg-sidebar: #f8f2e1;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(217, 119, 6, 0.08);
+  --bg-active: rgba(217, 119, 6, 0.14);
+  --border-subtle: rgba(180, 130, 50, 0.16);
+  --text-primary: #352c1b;
+  --text-muted: #857452;
+  --accent: #d97706;
+}
+
+[data-theme='cloudy'] {
+  --bg-primary: #f3f4f6;
+  --bg-sidebar: #e8eaee;
+  --bg-elevated: #f9fafb;
+  --bg-hover: rgba(75, 85, 99, 0.08);
+  --bg-active: rgba(75, 85, 99, 0.14);
+  --border-subtle: rgba(75, 85, 99, 0.15);
+  --text-primary: #262b33;
+  --text-muted: #667080;
+  --accent: #4b5563;
+}
+
+[data-theme='rainy'] {
+  --bg-primary: #151b23;
+  --bg-sidebar: #1b232e;
+  --bg-elevated: #212b38;
+  --bg-hover: rgba(56, 189, 248, 0.08);
+  --bg-active: rgba(56, 189, 248, 0.14);
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --text-primary: #e2eaf2;
+  --text-muted: #8195ab;
+  --accent: #38bdf8;
+}
+
+[data-theme='night'] {
+  --bg-primary: #11111b;
+  --bg-sidebar: #181826;
+  --bg-elevated: #1e1e30;
+  --bg-hover: rgba(167, 139, 250, 0.09);
+  --bg-active: rgba(167, 139, 250, 0.16);
+  --border-subtle: rgba(167, 139, 250, 0.15);
+  --text-primary: #ece9f8;
+  --text-muted: #938db3;
+  --accent: #a78bfa;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+/* macOS Electron draggable titlebar regions */
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Refined thin scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.4);
+}
+
+/* Inline code styling inside rendered markdown preview */
+.inline-md-code {
+  font-family: 'SF Mono', Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86em;
+  padding: 0.14em 0.4em;
+  border-radius: 4px;
+  background-color: rgba(135, 131, 120, 0.15);
+  color: #eb5757;
+}
+
+.dark .inline-md-code {
+  background-color: rgba(135, 131, 120, 0.26);
+  color: #ff7b72;
+}
+
+/* Clean PDF / Print output */
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  html,
+  body,
+  #root,
+  main {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+}

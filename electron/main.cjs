@@ -1,0 +1,1681 @@
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  dialog,
+  shell,
+  protocol,
+  nativeTheme,
+  net,
+  session,
+  systemPreferences,
+  globalShortcut,
+} = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { spawn, execFile } = require('child_process');
+const { pathToFileURL } = require('url');
+const matter = require('gray-matter');
+
+const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production' && !!process.env.VITE_DEV_SERVER_URL;
+
+let mainWindow = null;
+let vaultWatcher = null;
+let watchDebounceTimer = null;
+let lastSelfWriteAt = 0;
+
+const DEFAULT_AI_CONFIG = {
+  geminiApiKey: '',
+  geminiModel: 'gemini-3.5-flash-lite',
+  openaiApiKey: '',
+  codexMode: 'cli', // 'cli' | 'api'
+  codexModel: '',
+  claudeApiKey: '',
+  claudeMode: 'api', // 'cli' | 'api'
+  claudeModel: 'claude-sonnet-4-20250514',
+  dictationEngine: 'gemini', // 'gemini' | 'openai' | 'browser'
+  dictationLanguage: 'ko-KR', // 'ko-KR' | 'en-US' | 'auto'
+  dictationCleanup: true,
+};
+
+const DARK_THEME_IDS = new Set(['dark', 'winter', 'rainy', 'night']);
+
+let config = {
+  vaultPath: '',
+  theme: 'system',
+  ai: { ...DEFAULT_AI_CONFIG },
+  cloud: {
+    gitRemote: '',
+    lastGitSyncAt: null,
+  },
+};
+
+function getExtendedPath() {
+  const home = os.homedir();
+  const extra = [
+    path.join(home, '.local', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    path.join(home, '.npm-global', 'bin'),
+  ];
+  // Include latest nvm node bin if present
+  try {
+    const nvmDir = path.join(home, '.nvm', 'versions', 'node');
+    if (fs.existsSync(nvmDir)) {
+      const versions = fs.readdirSync(nvmDir).sort();
+      if (versions.length > 0) {
+        extra.push(path.join(nvmDir, versions[versions.length - 1], 'bin'));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  const current = process.env.PATH || '';
+  return [...new Set([...extra, ...current.split(':').filter(Boolean)])].join(':');
+}
+
+function findBinary(name) {
+  const dirs = getExtendedPath().split(':');
+  for (const dir of dirs) {
+    const candidate = path.join(dir, name);
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function getConfigPath() {
+  return path.join(app.getPath('userData'), 'folio-config.json');
+}
+
+function loadConfig() {
+  const defaultVault = path.join(app.getPath('documents'), 'FolioVault');
+  try {
+    const cfgPath = getConfigPath();
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      config = {
+        vaultPath: parsed.vaultPath || defaultVault,
+        theme: parsed.theme || 'system',
+        ai: {
+          ...DEFAULT_AI_CONFIG,
+          ...(parsed.ai || {}),
+        },
+        cloud: {
+          gitRemote: parsed.cloud?.gitRemote || '',
+          lastGitSyncAt: parsed.cloud?.lastGitSyncAt || null,
+        },
+      };
+    } else {
+      config = {
+        vaultPath: defaultVault,
+        theme: 'system',
+        ai: { ...DEFAULT_AI_CONFIG },
+        cloud: { gitRemote: '', lastGitSyncAt: null },
+      };
+    }
+  } catch {
+    config = {
+      vaultPath: defaultVault,
+      theme: 'system',
+      ai: { ...DEFAULT_AI_CONFIG },
+      cloud: { gitRemote: '', lastGitSyncAt: null },
+    };
+  }
+  ensureVaultStructure(config.vaultPath);
+  return config;
+}
+
+function saveConfig() {
+  try {
+    const cfgPath = getConfigPath();
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.writeFileSync(cfgPath, JSON.stringify(config, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('Failed to save config:', err);
+  }
+}
+
+function ensureVaultStructure(vaultPath) {
+  fs.mkdirSync(vaultPath, { recursive: true });
+  fs.mkdirSync(path.join(vaultPath, '_assets'), { recursive: true });
+  fs.mkdirSync(path.join(vaultPath, '.trash'), { recursive: true });
+  fs.mkdirSync(path.join(vaultPath, '.history'), { recursive: true });
+
+  const existing = fs.readdirSync(vaultPath).filter((f) => f.endsWith('.md'));
+  const trashExisting = fs.readdirSync(path.join(vaultPath, '.trash')).filter((f) => f.endsWith('.md'));
+  if (existing.length === 0 && trashExisting.length === 0) {
+    seedStarterVault(vaultPath);
+  }
+}
+
+// ================= CLOUD & HISTORY HELPERS =================
+
+function detectCloudDrives() {
+  const home = os.homedir();
+  const googleDrives = [];
+  const cloudStorageDir = path.join(home, 'Library', 'CloudStorage');
+
+  if (fs.existsSync(cloudStorageDir)) {
+    try {
+      const entries = fs.readdirSync(cloudStorageDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        if (!entry.name.startsWith('GoogleDrive-')) continue;
+        // Skip old archived/conflict copies containing parentheses
+        if (entry.name.includes('(')) continue;
+
+        const baseDir = path.join(cloudStorageDir, entry.name);
+        const account = entry.name.replace(/^GoogleDrive-/, '');
+        // Find "My Drive" or Korean "내 드라이브" (normalized NFC/NFD)
+        let myDrivePath = null;
+        try {
+          const subs = fs.readdirSync(baseDir, { withFileTypes: true });
+          for (const sub of subs) {
+            if (!sub.isDirectory() || sub.name.startsWith('.')) continue;
+            const nfc = sub.name.normalize('NFC');
+            if (nfc === 'My Drive' || nfc === '내 드라이브') {
+              myDrivePath = path.join(baseDir, sub.name);
+              break;
+            }
+          }
+        } catch {
+          // ignore unreadable dir
+        }
+
+        if (myDrivePath) {
+          googleDrives.push({
+            account,
+            rootPath: myDrivePath,
+            vaultTargetPath: path.join(myDrivePath, 'FolioVault'),
+          });
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const icloudRoot = path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
+  const icloud = fs.existsSync(icloudRoot)
+    ? {
+        rootPath: icloudRoot,
+        vaultTargetPath: path.join(icloudRoot, 'FolioVault'),
+      }
+    : null;
+
+  const localDefault = path.join(app.getPath('documents'), 'FolioVault');
+
+  // Identify current provider
+  let activeProvider = 'local';
+  if (config.vaultPath.includes('GoogleDrive-')) activeProvider = 'google';
+  else if (config.vaultPath.includes('com~apple~CloudDocs')) activeProvider = 'icloud';
+
+  return {
+    activeProvider,
+    currentVaultPath: config.vaultPath,
+    googleDrives,
+    icloud,
+    localDefault,
+    gitAvailable: Boolean(findBinary('git')),
+    gitRemote: config.cloud?.gitRemote || '',
+    lastGitSyncAt: config.cloud?.lastGitSyncAt || null,
+  };
+}
+
+function copyDirectoryMerge(srcDir, destDir) {
+  if (!fs.existsSync(srcDir) || path.resolve(srcDir) === path.resolve(destDir)) return;
+  fs.mkdirSync(destDir, { recursive: true });
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === '.git' || entry.name === '.DS_Store') continue;
+    const src = path.join(srcDir, entry.name);
+    const dest = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirectoryMerge(src, dest);
+    } else if (entry.isFile()) {
+      // Copy if missing or if source is newer
+      let shouldCopy = !fs.existsSync(dest);
+      if (!shouldCopy) {
+        try {
+          shouldCopy = fs.statSync(src).mtimeMs > fs.statSync(dest).mtimeMs;
+        } catch {
+          shouldCopy = false;
+        }
+      }
+      if (shouldCopy) {
+        fs.copyFileSync(src, dest);
+      }
+    }
+  }
+}
+
+function runGit(args, cwd) {
+  return new Promise((resolve, reject) => {
+    const gitBin = findBinary('git') || '/usr/bin/git';
+    execFile(
+      gitBin,
+      args,
+      { cwd, env: { ...process.env, PATH: getExtendedPath() }, timeout: 60000 },
+      (err, stdout, stderr) => {
+        if (err) {
+          return reject(new Error((stderr || stdout || err.message).trim()));
+        }
+        resolve((stdout || '').trim());
+      }
+    );
+  });
+}
+
+const lastSnapshotTime = new Map();
+
+function savePageSnapshot(page, force = false) {
+  if (!page?.id || page.isTrashed) return;
+  const now = Date.now();
+  const prev = lastSnapshotTime.get(page.id) || 0;
+  // Throttle automatic snapshots to every 3 minutes unless forced
+  if (!force && now - prev < 180000) return;
+
+  try {
+    const histDir = path.join(config.vaultPath, '.history', page.id);
+    fs.mkdirSync(histDir, { recursive: true });
+    const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
+    const snapPath = path.join(histDir, `${stamp}.md`);
+    fs.writeFileSync(snapPath, `# ${page.title || '제목 없음'}\n\n${page.content || ''}`, 'utf-8');
+    lastSnapshotTime.set(page.id, now);
+
+    // Keep last 20 snapshots per page
+    const files = fs
+      .readdirSync(histDir)
+      .filter((f) => f.endsWith('.md'))
+      .sort()
+      .reverse();
+    for (const old of files.slice(20)) {
+      try {
+        fs.unlinkSync(path.join(histDir, old));
+      } catch {
+        // ignore
+      }
+    }
+  } catch (err) {
+    console.error('Failed to save snapshot:', err);
+  }
+}
+
+function sanitizeFilename(name) {
+  const cleaned = (name || '제목 없음')
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  return cleaned || '제목 없음';
+}
+
+function uniqueFilePath(dir, baseName, ignoreFullPath = null) {
+  let candidate = path.join(dir, `${baseName}.md`);
+  if (candidate === ignoreFullPath || !fs.existsSync(candidate)) {
+    return candidate;
+  }
+  let counter = 2;
+  while (true) {
+    candidate = path.join(dir, `${baseName} (${counter}).md`);
+    if (candidate === ignoreFullPath || !fs.existsSync(candidate)) {
+      return candidate;
+    }
+    counter += 1;
+  }
+}
+
+function writeMarkdownFile(filePath, frontmatter, content) {
+  lastSelfWriteAt = Date.now();
+  const cleanFm = JSON.parse(JSON.stringify(frontmatter));
+  const output = matter.stringify(content || '', cleanFm);
+  fs.writeFileSync(filePath, output, 'utf-8');
+}
+
+function startVaultWatcher() {
+  if (vaultWatcher) {
+    try {
+      vaultWatcher.close();
+    } catch {
+      // ignore
+    }
+    vaultWatcher = null;
+  }
+  if (!config.vaultPath || !fs.existsSync(config.vaultPath)) return;
+
+  try {
+    vaultWatcher = fs.watch(config.vaultPath, { persistent: false }, (_eventType, filename) => {
+      if (!filename || !filename.endsWith('.md')) return;
+      // Ignore events caused by Folio's own disk writes within the last 1.2s
+      if (Date.now() - lastSelfWriteAt < 1200) return;
+
+      if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('vault:changed');
+        }
+      }, 350);
+    });
+  } catch (err) {
+    console.error('Failed to watch vault directory:', err);
+  }
+}
+
+function seedStarterVault(vaultPath) {
+  const now = new Date();
+  const iso = now.toISOString();
+  const formatDay = (offset) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + offset);
+    return d.toISOString().slice(0, 10);
+  };
+
+  const starterPages = [
+    {
+      filename: 'Folio 시작 가이드.md',
+      frontmatter: {
+        id: 'pg_welcome',
+        title: 'Folio 시작 가이드',
+        icon: '✨',
+        cover: 'gradient-aurora',
+        parentId: null,
+        order: 0,
+        isFavorite: true,
+        isTrashed: false,
+        type: 'page',
+        createdAt: iso,
+        updatedAt: iso,
+      },
+      content: `# 나만의 로컬 마크다운 노션, Folio에 오신 것을 환영합니다
+
+> [!NOTE] 💡 모든 노트는 내 Mac의 실제 \`.md\` 파일로 저장됩니다. 상단 우측의 **Finder** 버튼을 누르면 저장된 마크다운 파일과 \`_assets\` 이미지 폴더를 바로 확인할 수 있습니다.
+
+## 핵심 단축키 & 사용법
+
+- [x] 슬래시(\`/\`)를 입력해 블록 메뉴 열기 (\`/제목\`, \`/할일\`, \`/토글\`, \`/코드\`, \`/이미지\`, \`/받아쓰기\`, \`/ai\`)
+- [x] \`Cmd + K\`로 모든 페이지와 본문 내용 빠르게 검색하기
+- [ ] \`Cmd + Shift + D\`로 **음성 받아쓰기** 시작하기
+- [ ] \`Cmd + J\`로 **Gemini · Codex AI 어시스턴트** 열기
+- [ ] 텍스트를 드래그해 **굵게**, *기울임*, \`인라인 코드\` 서식 적용하기
+
+<details>
+<summary>토글 블록을 클릭해 숨겨진 팁 확인하기</summary>
+
+마크다운 단축 문법도 바로 동작합니다! 빈 줄에서 \`# \`, \`## \`, \`- \`, \`1. \`, \`[] \`, \`> \`, \`---\`를 입력해 보세요. 상단의 \`</>\` 버튼으로 실시간 마크다운 원본도 확인하고 직접 편집할 수 있습니다.
+</details>
+
+## 코드 블록 예시
+
+\`\`\`typescript
+const workspace = {
+  name: 'Folio',
+  storage: 'Local Markdown (.md)',
+  ai: ['Gemini 4', 'Codex CLI / OpenAI', 'Voice Dictation'],
+};
+\`\`\`
+
+---
+
+> "생각을 정리하는 도구는 빠르고, 가볍고, 내 데이터를 내가 완전히 소유할 수 있어야 합니다."
+`,
+    },
+    {
+      filename: '빠른 메모 & 아이디어.md',
+      frontmatter: {
+        id: 'pg_quick_notes',
+        title: '빠른 메모 & 아이디어',
+        icon: '📝',
+        cover: null,
+        parentId: 'pg_welcome',
+        order: 0,
+        isFavorite: false,
+        isTrashed: false,
+        type: 'page',
+        createdAt: iso,
+        updatedAt: iso,
+      },
+      content: `## 오늘의 메모
+
+- 주말에 읽을 책 목록 정리하기
+- 사이드바에서 페이지 위에 마우스를 올리고 \`+\` 버튼을 누르면 하위 페이지를 무한히 만들 수 있습니다.
+`,
+    },
+    {
+      filename: '개인 프로젝트 & 할 일.md',
+      frontmatter: {
+        id: 'db_tasks',
+        title: '개인 프로젝트 & 할 일',
+        icon: '🗂️',
+        cover: 'gradient-sunset',
+        parentId: null,
+        order: 1,
+        isFavorite: true,
+        isTrashed: false,
+        type: 'database',
+        dbSchema: {
+          activeView: 'board',
+          statuses: [
+            { id: 'todo', label: '할 일', color: 'gray' },
+            { id: 'in_progress', label: '진행 중', color: 'blue' },
+            { id: 'review', label: '검토', color: 'amber' },
+            { id: 'done', label: '완료', color: 'emerald' },
+          ],
+        },
+        createdAt: iso,
+        updatedAt: iso,
+      },
+      content: `개인 업무와 프로젝트를 **표 / 칸반 보드 / 캘린더** 뷰로 자유롭게 전환하며 관리해 보세요.`,
+    },
+    {
+      filename: '주간 독서 노트 정리.md',
+      frontmatter: {
+        id: 'pg_task_1',
+        title: '주간 독서 노트 정리',
+        icon: '📚',
+        cover: null,
+        parentId: 'db_tasks',
+        order: 0,
+        isFavorite: false,
+        isTrashed: false,
+        type: 'page',
+        props: {
+          status: '진행 중',
+          priority: '높음',
+          dueDate: formatDay(0),
+          tags: ['독서', '개인'],
+          done: false,
+        },
+        createdAt: iso,
+        updatedAt: iso,
+      },
+      content: `## 인상 깊은 문장 모음\n\n- 작은 습관이 복리로 쌓여 큰 변화를 만든다.\n`,
+    },
+    {
+      filename: '운동 루틴 계획 세우기.md',
+      frontmatter: {
+        id: 'pg_task_2',
+        title: '운동 루틴 계획 세우기',
+        icon: '🏃',
+        cover: null,
+        parentId: 'db_tasks',
+        order: 1,
+        isFavorite: false,
+        isTrashed: false,
+        type: 'page',
+        props: {
+          status: '할 일',
+          priority: '보통',
+          dueDate: formatDay(2),
+          tags: ['건강'],
+          done: false,
+        },
+        createdAt: iso,
+        updatedAt: iso,
+      },
+      content: `## 주 3회 러닝 & 근력 루틴\n\n- 월/수/금: 30분 조깅 + 스트레칭\n`,
+    },
+    {
+      filename: '여행 체크리스트 작성.md',
+      frontmatter: {
+        id: 'pg_task_3',
+        title: '여행 체크리스트 작성',
+        icon: '✈️',
+        cover: null,
+        parentId: 'db_tasks',
+        order: 2,
+        isFavorite: false,
+        isTrashed: false,
+        type: 'page',
+        props: {
+          status: '검토',
+          priority: '높음',
+          dueDate: formatDay(4),
+          tags: ['여행', '개인'],
+          done: false,
+        },
+        createdAt: iso,
+        updatedAt: iso,
+      },
+      content: `## 준비물\n\n- [x] 여권 및 항공권 확인\n- [ ] 충전기 & 어댑터 챙기기\n`,
+    },
+    {
+      filename: '개인 지식 보관함 세팅.md',
+      frontmatter: {
+        id: 'pg_task_4',
+        title: '개인 지식 보관함 세팅',
+        icon: '⚙️',
+        cover: null,
+        parentId: 'db_tasks',
+        order: 3,
+        isFavorite: false,
+        isTrashed: false,
+        type: 'page',
+        props: {
+          status: '완료',
+          priority: '낮음',
+          dueDate: formatDay(-1),
+          tags: ['생산성'],
+          done: true,
+        },
+        createdAt: iso,
+        updatedAt: iso,
+      },
+      content: `로컬 마크다운 폴더 기반의 Folio 세팅 완료!\n`,
+    },
+  ];
+
+  for (const item of starterPages) {
+    const targetPath = path.join(vaultPath, item.filename);
+    writeMarkdownFile(targetPath, item.frontmatter, item.content);
+  }
+}
+
+function scanDirectory(dirPath, isTrashedDir) {
+  if (!fs.existsSync(dirPath)) return [];
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  const pages = [];
+
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    const fullPath = path.join(dirPath, entry.name);
+    try {
+      const raw = fs.readFileSync(fullPath, 'utf-8');
+      const parsed = matter(raw);
+      const data = parsed.data || {};
+      const stat = fs.statSync(fullPath);
+
+      let id = data.id;
+      let needsRewrite = false;
+      if (!id) {
+        id = `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        needsRewrite = true;
+      }
+
+      const fallbackTitle = entry.name.replace(/\.md$/i, '');
+      const page = {
+        id,
+        title: typeof data.title === 'string' ? data.title : fallbackTitle,
+        icon: data.icon ?? null,
+        cover: data.cover ?? null,
+        parentId: data.parentId ?? null,
+        order: typeof data.order === 'number' ? data.order : 0,
+        isFavorite: Boolean(data.isFavorite),
+        isTrashed: isTrashedDir ? true : Boolean(data.isTrashed),
+        trashedAt: data.trashedAt ?? null,
+        type: data.type === 'database' ? 'database' : 'page',
+        fontStyle: data.fontStyle || 'sans',
+        fullWidth: Boolean(data.fullWidth),
+        dbSchema: data.dbSchema ?? undefined,
+        props: data.props ?? undefined,
+        content: parsed.content.replace(/^\n/, ''),
+        filePath: fullPath,
+        fileName: entry.name,
+        createdAt: data.createdAt || stat.birthtime.toISOString(),
+        updatedAt: data.updatedAt || stat.mtime.toISOString(),
+      };
+
+      if (needsRewrite) {
+        const { content, filePath: _fp, fileName: _fn, ...fm } = page;
+        writeMarkdownFile(fullPath, fm, content);
+      }
+
+      pages.push(page);
+    } catch (err) {
+      console.error('Error reading markdown file:', fullPath, err);
+    }
+  }
+
+  return pages;
+}
+
+function listAllPages() {
+  ensureVaultStructure(config.vaultPath);
+  const active = scanDirectory(config.vaultPath, false);
+  const trashed = scanDirectory(path.join(config.vaultPath, '.trash'), true);
+  return [...active, ...trashed].sort((a, b) => {
+    if ((a.order ?? 0) !== (b.order ?? 0)) return (a.order ?? 0) - (b.order ?? 0);
+    return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+  });
+}
+
+function findFileById(pageId) {
+  const dirs = [config.vaultPath, path.join(config.vaultPath, '.trash')];
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.md')) continue;
+      const fullPath = path.join(dir, file);
+      try {
+        const parsed = matter(fs.readFileSync(fullPath, 'utf-8'));
+        if (parsed.data && parsed.data.id === pageId) {
+          return fullPath;
+        }
+      } catch {
+        // ignore unreadable file
+      }
+    }
+  }
+  return null;
+}
+
+function savePageToDisk(page) {
+  ensureVaultStructure(config.vaultPath);
+  const targetDir = page.isTrashed
+    ? path.join(config.vaultPath, '.trash')
+    : config.vaultPath;
+
+  const existingPath =
+    page.filePath && fs.existsSync(page.filePath)
+      ? page.filePath
+      : findFileById(page.id);
+
+  const safeBase = sanitizeFilename(page.title);
+  let targetPath = existingPath;
+
+  if (!existingPath) {
+    targetPath = uniqueFilePath(targetDir, safeBase);
+  } else {
+    const currentDir = path.dirname(existingPath);
+    const currentBase = path.basename(existingPath, '.md');
+    const needsMove = currentDir !== targetDir;
+    const baseWithoutCounter = currentBase.replace(/\s\(\d+\)$/, '');
+    const titleChanged = baseWithoutCounter !== safeBase;
+
+    if (needsMove || titleChanged) {
+      targetPath = uniqueFilePath(targetDir, safeBase, existingPath);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const frontmatter = {
+    id: page.id,
+    title: page.title ?? '',
+    icon: page.icon ?? null,
+    cover: page.cover ?? null,
+    parentId: page.parentId ?? null,
+    order: typeof page.order === 'number' ? page.order : 0,
+    isFavorite: Boolean(page.isFavorite),
+    isTrashed: Boolean(page.isTrashed),
+    trashedAt: page.trashedAt ?? null,
+    type: page.type === 'database' ? 'database' : 'page',
+    fontStyle: page.fontStyle || 'sans',
+    fullWidth: Boolean(page.fullWidth),
+    createdAt: page.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+  if (page.dbSchema) frontmatter.dbSchema = page.dbSchema;
+  if (page.props) frontmatter.props = page.props;
+
+  writeMarkdownFile(targetPath, frontmatter, page.content || '');
+  savePageSnapshot(page, false);
+
+  if (existingPath && existingPath !== targetPath && fs.existsSync(existingPath)) {
+    try {
+      fs.unlinkSync(existingPath);
+    } catch (err) {
+      console.error('Failed to remove old renamed file:', err);
+    }
+  }
+
+  return {
+    ...page,
+    updatedAt: nowIso,
+    filePath: targetPath,
+    fileName: path.basename(targetPath),
+  };
+}
+
+// ================= AI & TRANSCRIPTION ENGINES =================
+
+async function getGoogleGenAIClient(apiVersion) {
+  const apiKey =
+    (config.ai?.geminiApiKey || '').trim() ||
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY;
+  if (!apiKey) {
+    throw new Error('Gemini API 키가 설정되지 않았습니다. 우측 상단 AI 설정(⚙️)에서 Gemini API 키를 입력해 주세요.');
+  }
+  const { GoogleGenAI } = await import('@google/genai');
+  return new GoogleGenAI(apiVersion ? { apiKey, apiVersion } : { apiKey });
+}
+
+async function runGeminiAI({ prompt, context, pageTitle, model }) {
+  const ai = await getGoogleGenAIClient();
+  const preferred = model || config.ai?.geminiModel || 'gemini-3.5-flash-lite';
+  const fallbackPool = [
+    preferred,
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-4-neon',
+    'gemini-4-hydrogen',
+  ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
+
+  const systemInstruction =
+    '당신은 개인용 로컬 마크다운 노트 앱(Folio)에 내장된 유능한 AI 어시스턴트입니다. 사용자의 질문과 현재 페이지 문맥을 바탕으로 깔끔한 마크다운 형식으로 정확하고 간결하게 답변하세요. 사용자가 한국어로 질문하면 한국어로 답변합니다.';
+
+  const fullInput = context
+    ? `[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[사용자 요청]:\n${prompt}`
+    : prompt;
+
+  let lastErr = null;
+  for (const targetModel of fallbackPool) {
+    try {
+      const interaction = await ai.interactions.create({
+        model: targetModel,
+        system_instruction: systemInstruction,
+        input: fullInput,
+      });
+
+      const text = interaction.output_text;
+      if (text) {
+        return { text, modelUsed: targetModel, provider: 'gemini' };
+      }
+    } catch (err) {
+      lastErr = err;
+      const status = err?.status;
+      const msg = String(err?.message || '');
+      // Retry with fallback model only on transient load (503), rate limit (429), or unavailable model (404)
+      if (
+        status === 503 ||
+        status === 429 ||
+        status === 404 ||
+        msg.includes('503') ||
+        msg.includes('429') ||
+        msg.includes('high demand') ||
+        msg.includes('RESOURCE_EXHAUSTED')
+      ) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error(lastErr?.message || 'Gemini로부터 텍스트 응답을 받지 못했습니다.');
+}
+
+function runCodexCLI({ prompt, context, pageTitle, model }) {
+  return new Promise((resolve, reject) => {
+    const codexBin = findBinary('codex');
+    if (!codexBin) {
+      return reject(
+        new Error(
+          '로컬에 Codex CLI가 설치되어 있지 않습니다. AI 설정(⚙️)에서 OpenAI API 키 모드로 전환하거나 Codex CLI를 설치해 주세요.'
+        )
+      );
+    }
+
+    const tmpOut = path.join(
+      os.tmpdir(),
+      `folio-codex-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`
+    );
+
+    const args = [
+      'exec',
+      '--skip-git-repo-check',
+      '--ephemeral',
+      '--sandbox',
+      'read-only',
+      '--color',
+      'never',
+      '-o',
+      tmpOut,
+      '-C',
+      config.vaultPath || process.cwd(),
+    ];
+
+    const selectedModel = (model || config.ai?.codexModel || '').trim();
+    if (selectedModel) {
+      args.push('-m', selectedModel);
+    }
+    args.push('-'); // read prompt from stdin
+
+    const fullPrompt = context
+      ? `당신은 개인용 마크다운 노트 앱 Folio에 연동된 Codex 어시스턴트입니다. 아래 현재 페이지 내용을 참고해 깔끔한 마크다운으로 답변해 주세요.\n\n[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[요청]:\n${prompt}`
+      : `당신은 개인용 마크다운 노트 앱 Folio에 연동된 Codex 어시스턴트입니다. 깔끔한 마크다운으로 답변해 주세요.\n\n[요청]:\n${prompt}`;
+
+    const child = spawn(codexBin, args, {
+      env: { ...process.env, PATH: getExtendedPath() },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      reject(new Error('Codex CLI 응답 시간이 초과되었습니다 (120초).'));
+    }, 120000);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf-8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf-8');
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(new Error(`Codex CLI 실행 실패: ${err.message}`));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      let finalText = '';
+      try {
+        if (fs.existsSync(tmpOut)) {
+          finalText = fs.readFileSync(tmpOut, 'utf-8').trim();
+          fs.unlinkSync(tmpOut);
+        }
+      } catch {
+        // ignore
+      }
+
+      if (finalText) {
+        return resolve({
+          text: finalText,
+          modelUsed: selectedModel || 'codex-cli',
+          provider: 'codex',
+        });
+      }
+
+      if (code === 0 && stdout.trim()) {
+        return resolve({
+          text: stdout.trim(),
+          modelUsed: selectedModel || 'codex-cli',
+          provider: 'codex',
+        });
+      }
+
+      const errMsg = (stderr || stdout || `exit code ${code}`).trim().slice(0, 400);
+      reject(new Error(`Codex CLI 오류: ${errMsg}`));
+    });
+
+    child.stdin.write(fullPrompt);
+    child.stdin.end();
+  });
+}
+
+async function runOpenAIAPI({ prompt, context, pageTitle, model }) {
+  const apiKey = (config.ai?.openaiApiKey || '').trim() || process.env.OPENAI_API_KEY;
+  if (!apiKey) {
+    throw new Error('OpenAI API 키가 설정되지 않았습니다. AI 설정(⚙️)에서 OpenAI API 키를 입력하거나 Codex CLI 모드를 선택해 주세요.');
+  }
+  const targetModel = (model || config.ai?.codexModel || 'gpt-4.1').trim();
+  const userMsg = context
+    ? `[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[사용자 요청]:\n${prompt}`
+    : prompt;
+
+  const res = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: targetModel,
+      messages: [
+        {
+          role: 'system',
+          content:
+            '당신은 개인용 마크다운 노트 앱 Folio에 연동된 Codex/OpenAI 어시스턴트입니다. 깔끔한 마크다운으로 정확하게 답변하세요.',
+        },
+        { role: 'user', content: userMsg },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`OpenAI API 오류 (${res.status}): ${errText.slice(0, 300)}`);
+  }
+
+  const data = await res.json();
+  const text = data.choices?.[0]?.message?.content?.trim();
+  if (!text) throw new Error('OpenAI로부터 텍스트 응답을 받지 못했습니다.');
+  return { text, modelUsed: targetModel, provider: 'codex' };
+}
+
+function runClaudeCLI({ prompt, context, pageTitle, model }) {
+  return new Promise((resolve, reject) => {
+    const claudeBin = findBinary('claude');
+    if (!claudeBin) {
+      return reject(
+        new Error(
+          '로컬에 Claude CLI가 설치되어 있지 않습니다. AI 설정(⚙️)에서 Anthropic API 키 모드로 전환하거나 Claude Code CLI를 설치해 주세요.'
+        )
+      );
+    }
+
+    const args = ['-p', '--output-format', 'text'];
+    const selectedModel = (model || config.ai?.claudeModel || '').trim();
+    if (selectedModel) {
+      args.push('--model', selectedModel);
+    }
+
+    const fullPrompt = context
+      ? `당신은 개인용 마크다운 노트 앱 Folio에 연동된 Claude 어시스턴트입니다. 아래 현재 페이지 내용을 참고해 깔끔한 마크다운으로 답변해 주세요.\n\n[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[요청]:\n${prompt}`
+      : `당신은 개인용 마크다운 노트 앱 Folio에 연동된 Claude 어시스턴트입니다. 깔끔한 마크다운으로 답변해 주세요.\n\n[요청]:\n${prompt}`;
+
+    const child = spawn(claudeBin, args, {
+      cwd: config.vaultPath || process.cwd(),
+      env: { ...process.env, PATH: getExtendedPath() },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      reject(new Error('Claude CLI 응답 시간이 초과되었습니다 (120초).'));
+    }, 120000);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf-8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf-8');
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(new Error(`Claude CLI 실행 실패: ${err.message}`));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0 && stdout.trim()) {
+        return resolve({
+          text: stdout.trim(),
+          modelUsed: selectedModel || 'claude-cli',
+          provider: 'claude',
+        });
+      }
+      const errMsg = (stderr || stdout || `exit code ${code}`).trim().slice(0, 400);
+      reject(new Error(`Claude CLI 오류: ${errMsg}`));
+    });
+
+    child.stdin.write(fullPrompt);
+    child.stdin.end();
+  });
+}
+
+async function runClaudeAPI({ prompt, context, pageTitle, model }) {
+  const apiKey = (config.ai?.claudeApiKey || '').trim() || process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      'Anthropic(Claude) API 키가 설정되지 않았습니다. AI 설정(⚙️)에서 API 키를 입력하거나 Claude CLI 모드를 선택해 주세요.'
+    );
+  }
+  const targetModel = (model || config.ai?.claudeModel || 'claude-sonnet-4-20250514').trim();
+  const userMsg = context
+    ? `[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[사용자 요청]:\n${prompt}`
+    : prompt;
+
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: targetModel,
+      max_tokens: 4096,
+      system:
+        '당신은 개인용 로컬 마크다운 노트 앱(Folio)에 연동된 유능한 Claude 어시스턴트입니다. 깔끔한 마크다운으로 정확하고 간결하게 답변하세요.',
+      messages: [{ role: 'user', content: userMsg }],
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Claude API 오류 (${res.status}): ${errText.slice(0, 300)}`);
+  }
+
+  const data = await res.json();
+  const text = (data.content || [])
+    .filter((b) => b.type === 'text')
+    .map((b) => b.text)
+    .join('\n')
+    .trim();
+  if (!text) throw new Error('Claude로부터 텍스트 응답을 받지 못했습니다.');
+  return { text, modelUsed: targetModel, provider: 'claude' };
+}
+
+async function transcribeWithGemini({ base64Audio, mimeType, language, cleanup, previousText }) {
+  const ai = await getGoogleGenAIClient('v1beta');
+  const langHint =
+    language === 'ko-KR'
+      ? '주 언어는 한국어입니다.'
+      : language === 'en-US'
+      ? 'The primary language is English.'
+      : '화자가 말하는 언어(한국어/영어 등)를 자동 감지하세요.';
+
+  const styleHint = cleanup
+    ? '불필요한 추임새("어...", "음...")만 가볍게 제거하고 자연스러운 문장부호와 띄어쓰기를 적용해 주세요.'
+    : '화자가 말한 그대로 받아쓰기 해주세요.';
+
+  const contextHint = previousText
+    ? `앞선 문맥: "${previousText.slice(-120)}". 이 뒤를 자연스럽게 이어서 받아쓰세요.`
+    : '';
+
+  const prompt = `이 오디오를 정확하게 텍스트로 받아쓰기 해주세요. ${langHint} ${styleHint} ${contextHint} 오디오가 무음이거나 알아들을 수 있는 말이 없으면 빈 문자열만 출력하고, 말이 있으면 설명이나 따옴표 없이 받아쓴 텍스트만 출력하세요.`;
+
+  const cleanMime = (mimeType || 'audio/wav').split(';')[0].trim();
+
+  const modelsToTry = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3.5-transcribe',
+  ];
+  let lastErr = null;
+  for (const m of modelsToTry) {
+    try {
+      const response = await ai.interactions.create({
+        model: m,
+        input: [
+          { type: 'text', text: prompt },
+          { type: 'audio', data: base64Audio, mime_type: cleanMime },
+        ],
+      });
+      const text = (response.output_text || '').trim();
+      if (!text || text === 'SILENT' || text === '(무음)' || text === '[무음]') {
+        return { text: '', engine: m };
+      }
+      return { text, engine: m };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(`Gemini 받아쓰기 실패: ${lastErr?.message || '알 수 없는 오류'}`);
+}
+
+async function transcribeWithOpenAI({ base64Audio, mimeType, language }) {
+  const apiKey = (config.ai?.openaiApiKey || '').trim() || process.env.OPENAI_API_KEY;
+  if (!apiKey) {
+    throw new Error('OpenAI API 키가 설정되지 않았습니다. AI 설정(⚙️)에서 API 키를 입력하거나 받아쓰기 엔진을 변경해 주세요.');
+  }
+
+  const cleanMime = (mimeType || 'audio/webm').split(';')[0].trim();
+  const ext = cleanMime.includes('mp4') ? 'm4a' : cleanMime.includes('ogg') ? 'ogg' : 'webm';
+  const buffer = Buffer.from(base64Audio, 'base64');
+  const blob = new Blob([buffer], { type: cleanMime });
+
+  const form = new FormData();
+  form.append('file', blob, `dictation.${ext}`);
+  form.append('model', 'gpt-4o-mini-transcribe');
+  if (language === 'ko-KR') form.append('language', 'ko');
+  else if (language === 'en-US') form.append('language', 'en');
+
+  const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: form,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`OpenAI 받아쓰기 오류 (${res.status}): ${errText.slice(0, 300)}`);
+  }
+
+  const data = await res.json();
+  return { text: (data.text || '').trim(), engine: 'gpt-4o-mini-transcribe' };
+}
+
+function createWindow() {
+  const isDark =
+    DARK_THEME_IDS.has(config.theme) ||
+    (config.theme === 'system' && nativeTheme.shouldUseDarkColors);
+
+  mainWindow = new BrowserWindow({
+    width: 1380,
+    height: 860,
+    minWidth: 880,
+    minHeight: 560,
+    title: 'Folio',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 15 },
+    backgroundColor: isDark ? '#191919' : '#ffffff',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  if (isDev) {
+    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  }
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+}
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'folio-asset',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      bypassCSP: true,
+    },
+  },
+]);
+
+app.whenReady().then(() => {
+  loadConfig();
+  if (config.theme === 'system') {
+    nativeTheme.themeSource = 'system';
+  } else {
+    nativeTheme.themeSource = DARK_THEME_IDS.has(config.theme) ? 'dark' : 'light';
+  }
+
+  // Allow microphone permission for voice dictation inside Electron
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    if (permission === 'media' || permission === 'audioCapture' || permission === 'microphone') {
+      if (process.platform === 'darwin' && systemPreferences.askForMediaAccess) {
+        systemPreferences.askForMediaAccess('microphone').then((granted) => callback(granted));
+        return;
+      }
+      callback(true);
+      return;
+    }
+    callback(false);
+  });
+
+  protocol.handle('folio-asset', (request) => {
+    try {
+      const url = new URL(request.url);
+      const relPath = decodeURIComponent(url.pathname).replace(/^\/+/, '');
+      const fullPath = path.resolve(config.vaultPath, relPath);
+      const vaultRoot = path.resolve(config.vaultPath);
+      if (!fullPath.startsWith(vaultRoot)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      if (!fs.existsSync(fullPath)) {
+        return new Response('Not Found', { status: 404 });
+      }
+      return net.fetch(pathToFileURL(fullPath).toString());
+    } catch {
+      return new Response('Bad Request', { status: 400 });
+    }
+  });
+
+  createWindow();
+  startVaultWatcher();
+
+  // Global Quick Capture shortcut (Option + Shift + N) anywhere on macOS
+  try {
+    globalShortcut.register('Alt+Shift+N', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        createWindow();
+      }
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+      mainWindow.webContents.send('app:openQuickCapture');
+    });
+  } catch (err) {
+    console.error('Failed to register global shortcut:', err);
+  }
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+      startVaultWatcher();
+    }
+  });
+});
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
+
+// ================= VAULT IPC HANDLERS =================
+
+ipcMain.handle('vault:getInfo', () => {
+  return {
+    vaultPath: config.vaultPath,
+    vaultName: path.basename(config.vaultPath),
+    theme: config.theme,
+    systemDark: nativeTheme.shouldUseDarkColors,
+  };
+});
+
+ipcMain.handle('vault:chooseFolder', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '마크다운 보관함(Vault) 폴더 선택',
+    defaultPath: config.vaultPath,
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  config.vaultPath = result.filePaths[0];
+  ensureVaultStructure(config.vaultPath);
+  saveConfig();
+  startVaultWatcher();
+  return {
+    vaultPath: config.vaultPath,
+    vaultName: path.basename(config.vaultPath),
+    pages: listAllPages(),
+  };
+});
+
+ipcMain.handle('vault:openInFinder', async (_e, filePath) => {
+  if (filePath && fs.existsSync(filePath)) {
+    shell.showItemInFolder(filePath);
+  } else {
+    shell.openPath(config.vaultPath);
+  }
+  return true;
+});
+
+ipcMain.handle('vault:listPages', () => listAllPages());
+
+ipcMain.handle('vault:savePage', (_e, page) => savePageToDisk(page));
+
+ipcMain.handle('vault:deletePagePermanently', (_e, pageId) => {
+  const filePath = findFileById(pageId);
+  if (filePath && fs.existsSync(filePath)) {
+    fs.unlinkSync(filePath);
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle('vault:saveImageBuffer', (_e, { base64, ext, originalName }) => {
+  ensureVaultStructure(config.vaultPath);
+  const safeExt = (ext || 'png').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png';
+  const base = sanitizeFilename((originalName || 'image').replace(/\.[^.]+$/, '')).slice(0, 32);
+  const fileName = `${Date.now()}-${base}.${safeExt}`;
+  const relPath = `_assets/${fileName}`;
+  const fullPath = path.join(config.vaultPath, '_assets', fileName);
+  const buffer = Buffer.from(base64, 'base64');
+  fs.writeFileSync(fullPath, buffer);
+  return {
+    relativePath: relPath,
+    url: `folio-asset://local/${encodeURIComponent(relPath).replace(/%2F/g, '/')}`,
+  };
+});
+
+ipcMain.handle('vault:pickImage', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '이미지 선택',
+    properties: ['openFile'],
+    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] }],
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  ensureVaultStructure(config.vaultPath);
+  const srcPath = result.filePaths[0];
+  const ext = path.extname(srcPath).slice(1) || 'png';
+  const base = sanitizeFilename(path.basename(srcPath, path.extname(srcPath))).slice(0, 32);
+  const fileName = `${Date.now()}-${base}.${ext}`;
+  const relPath = `_assets/${fileName}`;
+  const destPath = path.join(config.vaultPath, '_assets', fileName);
+  fs.copyFileSync(srcPath, destPath);
+  return {
+    relativePath: relPath,
+    url: `folio-asset://local/${encodeURIComponent(relPath).replace(/%2F/g, '/')}`,
+  };
+});
+
+ipcMain.handle('vault:importMarkdown', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '마크다운(.md) 파일 불러오기',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Markdown', extensions: ['md', 'markdown', 'txt'] }],
+  });
+  if (result.canceled || !result.filePaths.length) return [];
+
+  const imported = [];
+  for (const srcPath of result.filePaths) {
+    try {
+      const raw = fs.readFileSync(srcPath, 'utf-8');
+      const parsed = matter(raw);
+      const data = parsed.data || {};
+      const fallbackTitle = path.basename(srcPath, path.extname(srcPath));
+      const nowIso = new Date().toISOString();
+      const page = {
+        id: `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        title: typeof data.title === 'string' && data.title.trim() ? data.title : fallbackTitle,
+        icon: data.icon ?? '📄',
+        cover: data.cover ?? null,
+        parentId: null,
+        order: Date.now(),
+        isFavorite: false,
+        isTrashed: false,
+        trashedAt: null,
+        type: data.type === 'database' ? 'database' : 'page',
+        dbSchema: data.dbSchema,
+        props: data.props,
+        content: parsed.content.replace(/^\n/, ''),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const saved = savePageToDisk(page);
+      imported.push(saved);
+    } catch (err) {
+      console.error('Failed to import:', srcPath, err);
+    }
+  }
+  return imported;
+});
+
+ipcMain.handle('vault:exportMarkdown', async (_e, { page, includeFrontmatter }) => {
+  const defaultFile = `${sanitizeFilename(page.title || '제목 없음')}.md`;
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: '마크다운(.md) 파일로 내보내기',
+    defaultPath: path.join(app.getPath('desktop'), defaultFile),
+    filters: [{ name: 'Markdown', extensions: ['md'] }],
+  });
+  if (result.canceled || !result.filePath) return false;
+
+  if (includeFrontmatter) {
+    const { content, filePath: _fp, fileName: _fn, ...fm } = page;
+    writeMarkdownFile(result.filePath, fm, content || '');
+  } else {
+    const heading = page.title ? `# ${page.title}\n\n` : '';
+    fs.writeFileSync(result.filePath, `${heading}${page.content || ''}`, 'utf-8');
+  }
+  return result.filePath;
+});
+
+ipcMain.handle('app:setTheme', (_e, theme) => {
+  config.theme = theme;
+  if (theme === 'system') {
+    nativeTheme.themeSource = 'system';
+  } else {
+    nativeTheme.themeSource = DARK_THEME_IDS.has(theme) ? 'dark' : 'light';
+  }
+  saveConfig();
+  return true;
+});
+
+// ================= AI & DICTATION IPC HANDLERS =================
+
+ipcMain.handle('ai:getSettings', () => {
+  const codexPath = findBinary('codex');
+  const geminiCliPath = findBinary('gemini');
+  const claudePath = findBinary('claude');
+  return {
+    ...DEFAULT_AI_CONFIG,
+    ...(config.ai || {}),
+    detected: {
+      codexPath,
+      geminiCliPath,
+      claudePath,
+      hasEnvGeminiKey: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
+      hasEnvOpenAIKey: Boolean(process.env.OPENAI_API_KEY),
+      hasEnvClaudeKey: Boolean(process.env.ANTHROPIC_API_KEY),
+    },
+  };
+});
+
+ipcMain.handle('ai:saveSettings', (_e, nextAI) => {
+  const { detected: _d, ...clean } = nextAI || {};
+  config.ai = {
+    ...DEFAULT_AI_CONFIG,
+    ...(config.ai || {}),
+    ...clean,
+  };
+  saveConfig();
+  return {
+    ...config.ai,
+    detected: {
+      codexPath: findBinary('codex'),
+      geminiCliPath: findBinary('gemini'),
+      claudePath: findBinary('claude'),
+      hasEnvGeminiKey: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
+      hasEnvOpenAIKey: Boolean(process.env.OPENAI_API_KEY),
+      hasEnvClaudeKey: Boolean(process.env.ANTHROPIC_API_KEY),
+    },
+  };
+});
+
+ipcMain.handle('ai:run', async (_e, payload) => {
+  const { provider, prompt, context, pageTitle, model } = payload || {};
+  if (!prompt || !String(prompt).trim()) {
+    throw new Error('프롬프트를 입력해 주세요.');
+  }
+  if (provider === 'codex') {
+    const mode = config.ai?.codexMode || 'cli';
+    if (mode === 'cli') {
+      return runCodexCLI({ prompt, context, pageTitle, model });
+    }
+    return runOpenAIAPI({ prompt, context, pageTitle, model });
+  }
+  if (provider === 'claude') {
+    const mode = config.ai?.claudeMode || 'api';
+    if (mode === 'cli') {
+      return runClaudeCLI({ prompt, context, pageTitle, model });
+    }
+    return runClaudeAPI({ prompt, context, pageTitle, model });
+  }
+  return runGeminiAI({ prompt, context, pageTitle, model });
+});
+
+ipcMain.handle('ai:transcribe', async (_e, payload) => {
+  const { base64Audio, mimeType, language, engine, cleanup, previousText } = payload || {};
+  const chosenEngine = engine || config.ai?.dictationEngine || 'gemini';
+  if (chosenEngine === 'openai') {
+    return transcribeWithOpenAI({ base64Audio, mimeType, language });
+  }
+  return transcribeWithGemini({
+    base64Audio,
+    mimeType,
+    language,
+    previousText,
+    cleanup: typeof cleanup === 'boolean' ? cleanup : config.ai?.dictationCleanup ?? true,
+  });
+});
+
+ipcMain.handle('ai:test', async (_e, payload) => {
+  const { provider, tempSettings } = payload || {};
+  const prevAI = { ...config.ai };
+  if (tempSettings) {
+    config.ai = { ...DEFAULT_AI_CONFIG, ...config.ai, ...tempSettings };
+  }
+  const started = Date.now();
+  try {
+    if (provider === 'codex') {
+      const mode = config.ai?.codexMode || 'cli';
+      const res =
+        mode === 'cli'
+          ? await runCodexCLI({ prompt: 'Reply with only: OK' })
+          : await runOpenAIAPI({ prompt: 'Reply with only: OK' });
+      return {
+        ok: true,
+        provider: 'codex',
+        modelUsed: res.modelUsed,
+        ms: Date.now() - started,
+      };
+    }
+    if (provider === 'claude') {
+      const mode = config.ai?.claudeMode || 'api';
+      const res =
+        mode === 'cli'
+          ? await runClaudeCLI({ prompt: 'Reply with only: OK' })
+          : await runClaudeAPI({ prompt: 'Reply with only: OK' });
+      return {
+        ok: true,
+        provider: 'claude',
+        modelUsed: res.modelUsed,
+        ms: Date.now() - started,
+      };
+    }
+    const res = await runGeminiAI({ prompt: 'Reply with only: OK' });
+    return {
+      ok: true,
+      provider: 'gemini',
+      modelUsed: res.modelUsed,
+      ms: Date.now() - started,
+    };
+  } finally {
+    config.ai = prevAI;
+  }
+});
+
+ipcMain.handle('app:openExternal', async (_e, url) => {
+  if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
+    await shell.openExternal(url);
+    return true;
+  }
+  return false;
+});
+
+// ================= CLOUD, HISTORY & PDF IPC HANDLERS =================
+
+ipcMain.handle('cloud:getStatus', () => detectCloudDrives());
+
+ipcMain.handle('cloud:connectDrive', async (_e, { targetPath, copyExisting = true }) => {
+  if (!targetPath) throw new Error('대상 폴더 경로가 올바르지 않습니다.');
+  const prevPath = config.vaultPath;
+  fs.mkdirSync(targetPath, { recursive: true });
+  if (copyExisting && prevPath && fs.existsSync(prevPath) && path.resolve(prevPath) !== path.resolve(targetPath)) {
+    copyDirectoryMerge(prevPath, targetPath);
+  }
+  config.vaultPath = targetPath;
+  ensureVaultStructure(config.vaultPath);
+  saveConfig();
+  startVaultWatcher();
+  return {
+    vaultPath: config.vaultPath,
+    vaultName: path.basename(config.vaultPath),
+    cloudStatus: detectCloudDrives(),
+    pages: listAllPages(),
+  };
+});
+
+ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl }) => {
+  const cwd = config.vaultPath;
+  const trimmedUrl = (remoteUrl ?? config.cloud?.gitRemote ?? '').trim();
+  if (trimmedUrl) {
+    config.cloud = { ...(config.cloud || {}), gitRemote: trimmedUrl };
+    saveConfig();
+  }
+
+  if (!fs.existsSync(path.join(cwd, '.git'))) {
+    await runGit(['init'], cwd);
+    const gitignorePath = path.join(cwd, '.gitignore');
+    if (!fs.existsSync(gitignorePath)) {
+      fs.writeFileSync(gitignorePath, '.DS_Store\n.history/\n', 'utf-8');
+    }
+  }
+
+  if (trimmedUrl) {
+    try {
+      await runGit(['remote', 'set-url', 'origin', trimmedUrl], cwd);
+    } catch {
+      await runGit(['remote', 'add', 'origin', trimmedUrl], cwd);
+    }
+  }
+
+  await runGit(['add', '-A'], cwd);
+  try {
+    const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    await runGit(['commit', '-m', `Folio sync ${stamp}`], cwd);
+  } catch (err) {
+    // Nothing to commit is fine
+    if (!String(err.message).includes('nothing to commit')) {
+      throw err;
+    }
+  }
+
+  let pushSummary = '로컬 Git 커밋 완료';
+  if (trimmedUrl) {
+    try {
+      await runGit(['pull', '--rebase', 'origin', 'main'], cwd);
+    } catch {
+      try {
+        await runGit(['pull', '--rebase', 'origin', 'master'], cwd);
+      } catch {
+        // Fresh repo may have no remote branch yet
+      }
+    }
+    try {
+      await runGit(['push', '-u', 'origin', 'HEAD'], cwd);
+      pushSummary = 'GitHub 원격 저장소 동기화 완료';
+    } catch (err) {
+      throw new Error(`Git Push 실패: ${err.message}`);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  config.cloud = { ...(config.cloud || {}), lastGitSyncAt: nowIso };
+  saveConfig();
+
+  return {
+    ok: true,
+    message: pushSummary,
+    lastGitSyncAt: nowIso,
+    pages: listAllPages(),
+  };
+});
+
+ipcMain.handle('history:list', (_e, pageId) => {
+  const histDir = path.join(config.vaultPath, '.history', pageId);
+  if (!fs.existsSync(histDir)) return [];
+  return fs
+    .readdirSync(histDir)
+    .filter((f) => f.endsWith('.md'))
+    .sort()
+    .reverse()
+    .map((file) => {
+      const fullPath = path.join(histDir, file);
+      const stat = fs.statSync(fullPath);
+      const raw = fs.readFileSync(fullPath, 'utf-8');
+      return {
+        id: file,
+        createdAt: stat.mtime.toISOString(),
+        size: stat.size,
+        preview: raw.slice(0, 140),
+        content: raw,
+      };
+    });
+});
+
+ipcMain.handle('history:saveNow', (_e, page) => {
+  savePageSnapshot(page, true);
+  return true;
+});
+
+ipcMain.handle('vault:exportPDF', async (_e, { title }) => {
+  const safeName = sanitizeFilename(title || '제목 없음');
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: 'PDF로 내보내기',
+    defaultPath: path.join(app.getPath('desktop'), `${safeName}.pdf`),
+    filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+  });
+  if (result.canceled || !result.filePath) return false;
+
+  const pdfData = await mainWindow.webContents.printToPDF({
+    printBackground: true,
+    pageSize: 'A4',
+  });
+  fs.writeFileSync(result.filePath, pdfData);
+  return result.filePath;
+});

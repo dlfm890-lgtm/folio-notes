@@ -1,0 +1,953 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FilePlus2, Database } from 'lucide-react';
+import { AISettings, CloudStatus, ItemProps, PageDoc, ThemeMode, VaultInfo } from './types';
+import { DEFAULT_STATUSES, PAGE_TEMPLATES, THEME_PRESETS } from './constants/presets';
+import { blocksToMarkdown, markdownToBlocks } from './utils/markdown';
+import { storage } from './utils/storage';
+import { Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { PageHeader } from './components/PageHeader';
+import { BlockEditor } from './components/BlockEditor';
+import { DatabaseView } from './components/DatabaseView';
+import { MarkdownSourceView } from './components/MarkdownSourceView';
+import { CommandPalette } from './components/CommandPalette';
+import { AIAssistantPanel } from './components/AIAssistantPanel';
+import { DictationBar } from './components/DictationBar';
+import { AISettingsModal } from './components/AISettingsModal';
+import { CloudSyncModal } from './components/CloudSyncModal';
+import { HistoryModal } from './components/HistoryModal';
+import { QuickCaptureModal } from './components/QuickCaptureModal';
+
+export const App: React.FC = () => {
+  const [pages, setPages] = useState<PageDoc[]>([]);
+  const [activePageId, setActivePageId] = useState<string | null>(null);
+  const [vaultInfo, setVaultInfo] = useState<VaultInfo>({
+    vaultPath: '',
+    vaultName: 'FolioVault',
+    theme: 'system',
+  });
+  const [themeMode, setThemeMode] = useState<ThemeMode>('system');
+  const [systemDark, setSystemDark] = useState<boolean>(
+    () => window.matchMedia('(prefers-color-scheme: dark)').matches
+  );
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(258);
+  const [showRawMarkdown, setShowRawMarkdown] = useState(false);
+  const [focusEditorTick, setFocusEditorTick] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [dictationOpen, setDictationOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cloudOpen, setCloudOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
+  const [aiSettings, setAiSettings] = useState<AISettings>({
+    geminiApiKey: '',
+    geminiModel: 'gemini-3.5-flash-lite',
+    openaiApiKey: '',
+    codexMode: 'cli',
+    codexModel: '',
+    claudeApiKey: '',
+    claudeMode: 'api',
+    claudeModel: 'claude-sonnet-4-20250514',
+    dictationEngine: 'gemini',
+    dictationLanguage: 'ko-KR',
+    dictationCleanup: true,
+  });
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
+  const [toast, setToast] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const saveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusedBlockIdxRef = useRef<number | null>(null);
+  const dictationBaseRef = useRef<{
+    pageId: string;
+    baseContent: string;
+    targetBlockIndex: number | null;
+    blockBaseText: string;
+  } | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  // Load initial vault & pages
+  useEffect(() => {
+    (async () => {
+      try {
+        const [info, loaded, aiCfg, cloud] = await Promise.all([
+          storage.getVaultInfo(),
+          storage.listPages(),
+          storage.getAISettings(),
+          storage.getCloudStatus(),
+        ]);
+        setVaultInfo(info);
+        setAiSettings(aiCfg);
+        setCloudStatus(cloud);
+        setThemeMode(info.theme || 'system');
+        if (typeof info.systemDark === 'boolean') {
+          setSystemDark(info.systemDark);
+        }
+        setPages(loaded);
+        const firstActive = loaded.find((p) => !p.isTrashed);
+        if (firstActive) setActivePageId(firstActive.id);
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, []);
+
+  // Watch external .md file changes in the Vault folder
+  useEffect(() => {
+    if (!window.folio?.onVaultChanged) return;
+    const unsubscribe = window.folio.onVaultChanged(async () => {
+      const reloaded = await storage.listPages();
+      setPages(reloaded);
+    });
+    return unsubscribe;
+  }, []);
+
+  // Listen for macOS Global Quick Capture shortcut (Option+Shift+N)
+  useEffect(() => {
+    if (!window.folio?.onOpenQuickCapture) return;
+    return window.folio.onOpenQuickCapture(() => {
+      setQuickCaptureOpen(true);
+    });
+  }, []);
+
+  // Track macOS system theme changes
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  const activePreset = THEME_PRESETS.find((t) => t.id === themeMode);
+  const isDark =
+    themeMode === 'system'
+      ? systemDark
+      : activePreset
+      ? activePreset.isDark
+      : themeMode === 'dark';
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', isDark);
+    if (themeMode === 'light' || themeMode === 'dark' || themeMode === 'system') {
+      root.removeAttribute('data-theme');
+    } else {
+      root.setAttribute('data-theme', themeMode);
+    }
+  }, [isDark, themeMode]);
+
+  const handleSelectTheme = useCallback((next: ThemeMode) => {
+    setThemeMode(next);
+    storage.setTheme(next);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    const next: ThemeMode = isDark ? 'light' : 'dark';
+    handleSelectTheme(next);
+  }, [isDark, handleSelectTheme]);
+
+  // Debounced per-page persistence to disk (.md file)
+  const scheduleSave = useCallback((pageToSave: PageDoc) => {
+    setSaveStatus('saving');
+    const existing = saveTimersRef.current.get(pageToSave.id);
+    if (existing) clearTimeout(existing);
+
+    const timer = setTimeout(async () => {
+      saveTimersRef.current.delete(pageToSave.id);
+      try {
+        const saved = await storage.savePage(pageToSave);
+        setPages((prev) =>
+          prev.map((p) =>
+            p.id === saved.id
+              ? { ...p, filePath: saved.filePath, fileName: saved.fileName, updatedAt: saved.updatedAt }
+              : p
+          )
+        );
+      } finally {
+        if (saveTimersRef.current.size === 0) {
+          setSaveStatus('saved');
+        }
+      }
+    }, 260);
+
+    saveTimersRef.current.set(pageToSave.id, timer);
+  }, []);
+
+  const updatePageById = useCallback(
+    (pageId: string, patch: Partial<PageDoc>) => {
+      setPages((prev) => {
+        const oldPage = prev.find((p) => p.id === pageId);
+        const oldTitle = oldPage?.title?.trim();
+        const newTitle = typeof patch.title === 'string' ? patch.title.trim() : undefined;
+        const shouldSyncWikiLinks =
+          Boolean(oldTitle) &&
+          typeof newTitle === 'string' &&
+          newTitle.length > 0 &&
+          oldTitle !== newTitle;
+
+        const wikiPattern = shouldSyncWikiLinks
+          ? new RegExp(`\\[\\[${oldTitle!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]\\]`, 'gi')
+          : null;
+
+        const next = prev.map((p) => {
+          if (p.id === pageId) {
+            const updatedPage = { ...p, ...patch, updatedAt: new Date().toISOString() };
+            scheduleSave(updatedPage);
+            return updatedPage;
+          }
+          if (wikiPattern && !p.isTrashed && wikiPattern.test(p.content || '')) {
+            wikiPattern.lastIndex = 0;
+            const synced = {
+              ...p,
+              content: (p.content || '').replace(wikiPattern, `[[${newTitle}]]`),
+              updatedAt: new Date().toISOString(),
+            };
+            scheduleSave(synced);
+            return synced;
+          }
+          return p;
+        });
+        return next;
+      });
+    },
+    [scheduleSave]
+  );
+
+  const handleCreatePage = useCallback(
+    async (
+      parentId: string | null,
+      type: 'page' | 'database' = 'page',
+      initialProps?: Partial<ItemProps>
+    ): Promise<PageDoc> => {
+      const nowIso = new Date().toISOString();
+      const id = `${type === 'database' ? 'db' : 'pg'}_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+
+      const siblingCount = pages.filter((p) => !p.isTrashed && p.parentId === parentId).length;
+      const parentPage = parentId ? pages.find((p) => p.id === parentId) : null;
+      const isDbChild = parentPage?.type === 'database';
+
+      const newPage: PageDoc = {
+        id,
+        title: type === 'database' ? '새 데이터베이스' : '',
+        icon: type === 'database' ? '🗂️' : isDbChild ? '📌' : null,
+        cover: type === 'database' ? 'gradient-aurora' : null,
+        parentId,
+        order: siblingCount,
+        isFavorite: false,
+        isTrashed: false,
+        trashedAt: null,
+        type,
+        dbSchema:
+          type === 'database'
+            ? {
+                activeView: 'board',
+                statuses: DEFAULT_STATUSES,
+              }
+            : undefined,
+        props: isDbChild
+          ? {
+              status: initialProps?.status || parentPage?.dbSchema?.statuses?.[0]?.label || '할 일',
+              priority: initialProps?.priority || '보통',
+              dueDate: initialProps?.dueDate || '',
+              tags: initialProps?.tags || [],
+              done: Boolean(initialProps?.done),
+            }
+          : undefined,
+        content: '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const saved = await storage.savePage(newPage);
+      setPages((prev) => [...prev, saved]);
+      if (!isDbChild) {
+        setActivePageId(saved.id);
+        setShowRawMarkdown(false);
+      }
+      return saved;
+    },
+    [pages]
+  );
+
+  const handleDuplicatePage = useCallback(
+    async (source: PageDoc) => {
+      const nowIso = new Date().toISOString();
+      const dup: PageDoc = {
+        ...source,
+        id: `${source.type === 'database' ? 'db' : 'pg'}_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 6)}`,
+        title: `${source.title || '제목 없음'} (사본)`,
+        filePath: undefined,
+        fileName: undefined,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const saved = await storage.savePage(dup);
+      setPages((prev) => [...prev, saved]);
+      setActivePageId(saved.id);
+      showToast('페이지가 복제되었습니다.');
+    },
+    [showToast]
+  );
+
+  const handleTrashPage = useCallback(
+    async (page: PageDoc) => {
+      const trashed: PageDoc = {
+        ...page,
+        isTrashed: true,
+        isFavorite: false,
+        trashedAt: new Date().toISOString(),
+      };
+      const saved = await storage.savePage(trashed);
+      setPages((prev) => {
+        const next = prev.map((p) => (p.id === saved.id ? saved : p));
+        if (activePageId === saved.id) {
+          const fallback = next.find((p) => !p.isTrashed && p.id !== saved.id);
+          setActivePageId(fallback?.id || null);
+        }
+        return next;
+      });
+      showToast('휴지통(.trash)으로 이동했습니다.');
+    },
+    [activePageId, showToast]
+  );
+
+  const handleRestorePage = useCallback(
+    async (page: PageDoc) => {
+      const restored: PageDoc = {
+        ...page,
+        isTrashed: false,
+        trashedAt: null,
+      };
+      const saved = await storage.savePage(restored);
+      setPages((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+      setActivePageId(saved.id);
+      showToast('페이지가 복원되었습니다.');
+    },
+    [showToast]
+  );
+
+  const handleDeleteForever = useCallback(
+    async (pageId: string) => {
+      await storage.deletePagePermanently(pageId);
+      setPages((prev) => prev.filter((p) => p.id !== pageId));
+      showToast('마크다운 파일이 영구 삭제되었습니다.');
+    },
+    [showToast]
+  );
+
+  const handleImportMarkdown = useCallback(async () => {
+    const imported = await storage.importMarkdown();
+    if (imported.length > 0) {
+      setPages((prev) => [...prev, ...imported]);
+      setActivePageId(imported[0].id);
+      showToast(`${imported.length}개의 마크다운 파일을 불러왔습니다.`);
+    }
+  }, [showToast]);
+
+  const handleExportMarkdown = useCallback(
+    async (page: PageDoc) => {
+      const res = await storage.exportMarkdown(page, false);
+      if (res) {
+        showToast('마크다운(.md) 파일로 내보냈습니다.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleChooseVault = useCallback(async () => {
+    const res = await storage.chooseVaultFolder();
+    if (!res) return;
+    setVaultInfo((prev) => ({
+      ...prev,
+      vaultPath: res.vaultPath,
+      vaultName: res.vaultName,
+    }));
+    setPages(res.pages);
+    const first = res.pages.find((p) => !p.isTrashed);
+    setActivePageId(first?.id || null);
+    showToast(`보관함 변경됨: ${res.vaultName}`);
+  }, [showToast]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        handleToggleTheme();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        handleCreatePage(null, 'page');
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setAiOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        setDictationOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        handleOpenDailyNote();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        setSettingsOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        const cur = pages.find((p) => p.id === activePageId && !p.isTrashed);
+        if (cur) {
+          storage.exportPDF(cur.title || '제목 없음').then((saved) => {
+            if (saved) showToast('PDF 파일로 내보냈습니다.');
+          });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleToggleTheme, handleCreatePage, pages, activePageId, showToast]);
+
+  // Sidebar drag resize
+  const handleResizeStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(420, Math.max(210, startWidth + (ev.clientX - startX)));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const activePage = useMemo(
+    () => pages.find((p) => p.id === activePageId && !p.isTrashed) || null,
+    [pages, activePageId]
+  );
+
+  const parentDatabase = useMemo(() => {
+    if (!activePage?.parentId) return null;
+    const parent = pages.find((p) => p.id === activePage.parentId && !p.isTrashed);
+    return parent?.type === 'database' ? parent : null;
+  }, [pages, activePage]);
+
+  const childPages = useMemo(() => {
+    if (!activePage) return [];
+    return pages
+      .filter((p) => !p.isTrashed && p.parentId === activePage.id)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  }, [pages, activePage]);
+
+  const breadcrumbs = useMemo(() => {
+    if (!activePage) return [];
+    const trail: PageDoc[] = [];
+    const map = new Map(pages.map((p) => [p.id, p]));
+    let cur: PageDoc | undefined = activePage;
+    let guard = 0;
+    while (cur && guard < 15) {
+      trail.unshift(cur);
+      cur = cur.parentId ? map.get(cur.parentId) : undefined;
+      guard++;
+    }
+    return trail;
+  }, [pages, activePage]);
+
+  const handleQuickCaptureSubmit = useCallback(
+    async (memoText: string) => {
+      const now = new Date();
+      const todayStr = now.toISOString().slice(0, 10);
+      const timeStr = now.toTimeString().slice(0, 5);
+      const dailyTitle = `${todayStr} 오늘의 노트`;
+      const entry = `- **${timeStr}** ${memoText}`;
+
+      const existing = pages.find(
+        (p) => !p.isTrashed && (p.title === dailyTitle || p.title === todayStr)
+      );
+      if (existing) {
+        const nextContent = existing.content.trimEnd()
+          ? `${existing.content.trimEnd()}\n${entry}\n`
+          : `${entry}\n`;
+        updatePageById(existing.id, { content: nextContent });
+        setActivePageId(existing.id);
+        setShowRawMarkdown(false);
+        showToast('오늘의 노트에 빠른 메모를 저장했습니다.');
+        return;
+      }
+
+      const nowIso = now.toISOString();
+      const dailyTpl = PAGE_TEMPLATES.find((t) => t.id === 'daily');
+      const base = (dailyTpl?.content || '').trimEnd();
+      const saved = await storage.savePage({
+        id: `pg_daily_${todayStr}`,
+        title: dailyTitle,
+        icon: '☀️',
+        cover: null,
+        parentId: null,
+        order: 0,
+        isFavorite: false,
+        isTrashed: false,
+        trashedAt: null,
+        type: 'page',
+        content: `${base}\n\n${entry}\n`,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      setPages((prev) => [saved, ...prev]);
+      setActivePageId(saved.id);
+      setShowRawMarkdown(false);
+      showToast('오늘의 노트를 만들고 메모를 저장했습니다.');
+    },
+    [pages, updatePageById, showToast]
+  );
+
+  const handleOpenDailyNote = useCallback(async () => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const dailyTitle = `${todayStr} 오늘의 노트`;
+    const existing = pages.find(
+      (p) => !p.isTrashed && (p.title === dailyTitle || p.title === todayStr)
+    );
+    if (existing) {
+      setActivePageId(existing.id);
+      setShowRawMarkdown(false);
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const dailyTpl = PAGE_TEMPLATES.find((t) => t.id === 'daily');
+    const newPage: PageDoc = {
+      id: `pg_daily_${todayStr}`,
+      title: dailyTitle,
+      icon: '☀️',
+      cover: null,
+      parentId: null,
+      order: 0,
+      isFavorite: false,
+      isTrashed: false,
+      trashedAt: null,
+      type: 'page',
+      content: dailyTpl?.content || '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const saved = await storage.savePage(newPage);
+    setPages((prev) => [saved, ...prev]);
+    setActivePageId(saved.id);
+    setShowRawMarkdown(false);
+    showToast(`${todayStr} 데일리 노트를 열었습니다.`);
+  }, [pages, showToast]);
+
+  const handleOpenWikiLink = useCallback(
+    async (targetTitle: string) => {
+      const clean = targetTitle.trim();
+      const match = pages.find(
+        (p) => !p.isTrashed && (p.title || '').trim().toLowerCase() === clean.toLowerCase()
+      );
+      if (match) {
+        setActivePageId(match.id);
+        setShowRawMarkdown(false);
+        return;
+      }
+      // Create new page if wiki-linked page doesn't exist yet
+      const nowIso = new Date().toISOString();
+      const created = await storage.savePage({
+        id: `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        title: clean,
+        icon: '📄',
+        cover: null,
+        parentId: null,
+        order: pages.length,
+        isFavorite: false,
+        isTrashed: false,
+        trashedAt: null,
+        type: 'page',
+        content: '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      setPages((prev) => [...prev, created]);
+      setActivePageId(created.id);
+      setShowRawMarkdown(false);
+      showToast(`"${clean}" 새 페이지를 생성했습니다.`);
+    },
+    [pages, showToast]
+  );
+
+  const backlinks = useMemo(() => {
+    if (!activePage || !activePage.title?.trim()) return [];
+    const target = `[[${activePage.title.trim().toLowerCase()}]]`;
+    return pages.filter(
+      (p) =>
+        !p.isTrashed &&
+        p.id !== activePage.id &&
+        (p.content || '').toLowerCase().includes(target)
+    );
+  }, [pages, activePage]);
+
+  const handleDictationStart = useCallback(() => {
+    if (!activePage) return;
+    const blocks = markdownToBlocks(activePage.content);
+    const idx = focusedBlockIdxRef.current;
+    const targetBlock = idx !== null && idx >= 0 && idx < blocks.length ? blocks[idx] : null;
+
+    dictationBaseRef.current = {
+      pageId: activePage.id,
+      baseContent: activePage.content.trimEnd(),
+      targetBlockIndex:
+        targetBlock && !['image', 'divider', 'table', 'bookmark'].includes(targetBlock.type)
+          ? idx
+          : null,
+      blockBaseText: targetBlock ? targetBlock.content : '',
+    };
+  }, [activePage]);
+
+  const handleDictationStreamText = useCallback(
+    (fullText: string) => {
+      const snap = dictationBaseRef.current;
+      if (!snap || !fullText.trim()) return;
+      if (snap.targetBlockIndex !== null) {
+        const blocks = markdownToBlocks(snap.baseContent);
+        const idx = snap.targetBlockIndex;
+        if (idx >= 0 && idx < blocks.length) {
+          const prefix = snap.blockBaseText.trimEnd();
+          const sep = prefix.length > 0 ? ' ' : '';
+          blocks[idx] = {
+            ...blocks[idx],
+            content: `${prefix}${sep}${fullText.trim()}`,
+          };
+          updatePageById(snap.pageId, { content: blocksToMarkdown(blocks) });
+          return;
+        }
+      }
+      const sep = snap.baseContent.length > 0 ? '\n\n' : '';
+      updatePageById(snap.pageId, {
+        content: `${snap.baseContent}${sep}${fullText.trim()}\n`,
+      });
+    },
+    [updatePageById]
+  );
+
+  const handleDictationCancel = useCallback(() => {
+    const snap = dictationBaseRef.current;
+    if (!snap) return;
+    updatePageById(snap.pageId, {
+      content: snap.baseContent ? `${snap.baseContent}\n` : '',
+    });
+    dictationBaseRef.current = null;
+  }, [updatePageById]);
+
+  const handleAppendMarkdownToActive = useCallback(
+    (snippet: string) => {
+      if (!activePage || !snippet.trim()) return;
+      const sep = activePage.content.trim().length > 0 ? '\n\n' : '';
+      updatePageById(activePage.id, {
+        content: `${activePage.content.trimEnd()}${sep}${snippet.trim()}\n`,
+      });
+      showToast('현재 페이지에 내용이 추가되었습니다.');
+    },
+    [activePage, updatePageById, showToast]
+  );
+
+  const handleSaveAISettings = useCallback(
+    async (patch: Partial<AISettings>) => {
+      const saved = await storage.saveAISettings(patch);
+      setAiSettings(saved);
+      showToast('AI 및 받아쓰기 설정이 저장되었습니다.');
+    },
+    [showToast]
+  );
+
+  if (loading) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg-primary)] text-[var(--text-muted)] text-[14px]">
+        보관함을 불러오는 중...
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-screen w-screen flex overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      {sidebarOpen && (
+        <Sidebar
+          pages={pages}
+          activePageId={activePageId}
+          vaultInfo={vaultInfo}
+          cloudStatus={cloudStatus}
+          width={sidebarWidth}
+          isDark={isDark}
+          themeMode={themeMode}
+          onResizeStart={handleResizeStart}
+          onSelectPage={(id) => {
+            setActivePageId(id);
+            setShowRawMarkdown(false);
+          }}
+          onOpenDailyNote={handleOpenDailyNote}
+          onOpenQuickCapture={() => setQuickCaptureOpen(true)}
+          onOpenCloudSync={() => setCloudOpen(true)}
+          onCreatePage={(parentId, type) => {
+            handleCreatePage(parentId, type);
+          }}
+          onRenamePage={(pageId, newTitle) => updatePageById(pageId, { title: newTitle })}
+          onDuplicatePage={handleDuplicatePage}
+          onToggleFavorite={(page) =>
+            updatePageById(page.id, { isFavorite: !page.isFavorite })
+          }
+          onTrashPage={handleTrashPage}
+          onRestorePage={handleRestorePage}
+          onDeleteForever={handleDeleteForever}
+          onReparentPage={(pageId, newParentId) =>
+            updatePageById(pageId, { parentId: newParentId })
+          }
+          onOpenSearch={() => setSearchOpen(true)}
+          onImportMarkdown={handleImportMarkdown}
+          onExportMarkdown={handleExportMarkdown}
+          onChooseVault={handleChooseVault}
+          onOpenVaultInFinder={() => storage.openInFinder()}
+          onSelectTheme={handleSelectTheme}
+        />
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        <TopBar
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={() => setSidebarOpen((v) => !v)}
+          page={activePage}
+          breadcrumbs={breadcrumbs}
+          onSelectPage={(id) => {
+            setActivePageId(id);
+            setShowRawMarkdown(false);
+          }}
+          saveStatus={saveStatus}
+          showRawMarkdown={showRawMarkdown}
+          onToggleRawMarkdown={() => setShowRawMarkdown((v) => !v)}
+          dictationOpen={dictationOpen}
+          onToggleDictation={() => setDictationOpen((v) => !v)}
+          aiOpen={aiOpen}
+          onToggleAI={() => setAiOpen((v) => !v)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenHistory={() => setHistoryOpen(true)}
+          onExportPDF={async () => {
+            if (!activePage) return;
+            const res = await storage.exportPDF(activePage.title || '제목 없음');
+            if (res) showToast('PDF 파일로 내보냈습니다.');
+          }}
+          onUpdatePageStyle={(patch) => activePage && updatePageById(activePage.id, patch)}
+          onToggleFavorite={() =>
+            activePage &&
+            updatePageById(activePage.id, { isFavorite: !activePage.isFavorite })
+          }
+          onExportMarkdown={() => activePage && handleExportMarkdown(activePage)}
+          onOpenInFinder={() => storage.openInFinder(activePage?.filePath)}
+          onTrashPage={() => activePage && handleTrashPage(activePage)}
+        />
+
+        <main className="flex-1 overflow-y-auto">
+          {!activePage ? (
+            <div className="h-full flex flex-col items-center justify-center text-center px-6">
+              <div className="text-5xl mb-4">✨</div>
+              <h2 className="text-xl font-semibold mb-1.5">열려 있는 페이지가 없습니다</h2>
+              <p className="text-[14px] text-[var(--text-muted)] mb-6">
+                새 마크다운 페이지나 데이터베이스를 만들어 기록을 시작해 보세요.
+              </p>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleCreatePage(null, 'page')}
+                  className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[13.5px] font-medium"
+                >
+                  <FilePlus2 size={15} />새 페이지 만들기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCreatePage(null, 'database')}
+                  className="flex items-center gap-2 px-4 py-2 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[13.5px] font-medium"
+                >
+                  <Database size={15} />새 데이터베이스
+                </button>
+              </div>
+            </div>
+          ) : showRawMarkdown ? (
+            <MarkdownSourceView
+              page={activePage}
+              onChangeContent={(content) => updatePageById(activePage.id, { content })}
+            />
+          ) : (
+            <div>
+              <PageHeader
+                page={activePage}
+                parentDatabase={parentDatabase}
+                onUpdatePage={(patch) => updatePageById(activePage.id, patch)}
+                onEnterTitle={() => setFocusEditorTick((t) => t + 1)}
+              />
+
+              {activePage.type === 'database' ? (
+                <DatabaseView
+                  database={activePage}
+                  items={childPages}
+                  onUpdateDatabase={(patch) => updatePageById(activePage.id, patch)}
+                  onCreateItem={(initialProps) =>
+                    handleCreatePage(activePage.id, 'page', initialProps)
+                  }
+                  onUpdateItem={(itemId, patch) => updatePageById(itemId, patch)}
+                  onTrashItem={handleTrashPage}
+                  onOpenFullPage={(itemId) => {
+                    setActivePageId(itemId);
+                    setShowRawMarkdown(false);
+                  }}
+                />
+              ) : (
+                <BlockEditor
+                  pageId={activePage.id}
+                  markdown={activePage.content}
+                  allPages={pages}
+                  childPages={childPages}
+                  backlinks={backlinks}
+                  fontStyle={activePage.fontStyle}
+                  fullWidth={activePage.fullWidth}
+                  focusTrigger={focusEditorTick}
+                  onChangeMarkdown={(content) => updatePageById(activePage.id, { content })}
+                  onCreateSubpage={() => handleCreatePage(activePage.id, 'page')}
+                  onSelectPage={(id) => {
+                    setActivePageId(id);
+                    setShowRawMarkdown(false);
+                  }}
+                  onOpenWikiLink={handleOpenWikiLink}
+                  onStartDictation={() => setDictationOpen(true)}
+                  onOpenAI={() => setAiOpen(true)}
+                  onFocusBlockChange={(blkIdx) => {
+                    focusedBlockIdxRef.current = blkIdx;
+                  }}
+                />
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Right AI Assistant Drawer (Gemini & Codex) */}
+      <AIAssistantPanel
+        open={aiOpen}
+        page={activePage}
+        settings={aiSettings}
+        onClose={() => setAiOpen(false)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onAppendToPage={handleAppendMarkdownToActive}
+        onReplacePageContent={(md) => {
+          if (!activePage) return;
+          updatePageById(activePage.id, { content: md });
+          showToast('페이지 본문이 AI 결과로 교체되었습니다.');
+        }}
+      />
+
+      {/* Floating Voice Dictation Bar */}
+      <DictationBar
+        open={dictationOpen}
+        settings={aiSettings}
+        onClose={() => {
+          dictationBaseRef.current = null;
+          setDictationOpen(false);
+        }}
+        onStreamStart={handleDictationStart}
+        onStreamText={handleDictationStreamText}
+        onStreamCancel={handleDictationCancel}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      {/* AI & Dictation Settings Modal */}
+      <AISettingsModal
+        open={settingsOpen}
+        settings={aiSettings}
+        onClose={() => setSettingsOpen(false)}
+        onSave={handleSaveAISettings}
+      />
+
+      {/* Cloud Sync Modal (Google Drive, iCloud, GitHub) */}
+      <CloudSyncModal
+        open={cloudOpen}
+        onClose={() => setCloudOpen(false)}
+        onVaultSwitched={(res) => {
+          setVaultInfo((prev) => ({
+            ...prev,
+            vaultPath: res.vaultPath,
+            vaultName: res.vaultName,
+          }));
+          setCloudStatus(res.cloudStatus);
+          setPages(res.pages);
+          const first = res.pages.find((p) => !p.isTrashed);
+          setActivePageId(first?.id || null);
+          showToast('클라우드 동기화 보관함으로 전환되었습니다.');
+        }}
+        onGitSynced={(reloadedPages, msg) => {
+          setPages(reloadedPages);
+          showToast(msg);
+        }}
+        onChooseCustomFolder={handleChooseVault}
+      />
+
+      {/* Version History Modal */}
+      <HistoryModal
+        open={historyOpen}
+        page={activePage}
+        onClose={() => setHistoryOpen(false)}
+        onRestoreContent={(md) => {
+          if (!activePage) return;
+          updatePageById(activePage.id, { content: md });
+          showToast('선택한 버전으로 복원했습니다.');
+        }}
+      />
+
+      {/* Global Quick Capture Modal */}
+      <QuickCaptureModal
+        open={quickCaptureOpen}
+        onClose={() => setQuickCaptureOpen(false)}
+        onSubmitToDaily={handleQuickCaptureSubmit}
+      />
+
+      {/* Cmd+K Command Palette */}
+      <CommandPalette
+        open={searchOpen}
+        pages={pages}
+        isDark={isDark}
+        onClose={() => setSearchOpen(false)}
+        onSelectPage={(id) => {
+          setActivePageId(id);
+          setShowRawMarkdown(false);
+        }}
+        onCreatePage={(type) => handleCreatePage(null, type)}
+        onToggleTheme={handleToggleTheme}
+        onImportMarkdown={handleImportMarkdown}
+        onChooseVault={handleChooseVault}
+        onStartDictation={() => setDictationOpen(true)}
+        onOpenAI={() => setAiOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-[13px] font-medium shadow-2xl">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;

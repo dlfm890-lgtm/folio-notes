@@ -1,0 +1,239 @@
+export type PageType = 'page' | 'database';
+export type PageFontStyle = 'sans' | 'serif' | 'mono';
+
+export type DatabaseViewType = 'table' | 'board' | 'calendar' | 'gallery';
+
+export type StatusColor = 'gray' | 'blue' | 'amber' | 'emerald' | 'rose' | 'purple';
+
+export type CustomFieldType = 'text' | 'number' | 'url';
+
+export interface CustomFieldDef {
+  id: string;
+  name: string;
+  type: CustomFieldType;
+}
+
+export interface StatusOption {
+  id: string;
+  label: string;
+  color: StatusColor;
+}
+
+export interface DatabaseSchema {
+  activeView: DatabaseViewType;
+  statuses: StatusOption[];
+  customFields?: CustomFieldDef[];
+}
+
+export interface ItemProps {
+  status: string;
+  priority: '높음' | '보통' | '낮음';
+  dueDate: string; // YYYY-MM-DD or ''
+  tags: string[];
+  done: boolean;
+  custom?: Record<string, string>;
+}
+
+export interface PageDoc {
+  id: string;
+  title: string;
+  icon: string | null;
+  cover: string | null; // preset key like 'gradient-aurora' or asset relative path '_assets/...' or data URL
+  parentId: string | null;
+  order: number;
+  isFavorite: boolean;
+  isTrashed: boolean;
+  trashedAt?: string | null;
+  type: PageType;
+  fontStyle?: PageFontStyle;
+  fullWidth?: boolean;
+  dbSchema?: DatabaseSchema;
+  props?: ItemProps;
+  content: string; // Raw Markdown body
+  filePath?: string;
+  fileName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type BlockType =
+  | 'paragraph'
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'bullet'
+  | 'numbered'
+  | 'todo'
+  | 'toggle'
+  | 'callout'
+  | 'quote'
+  | 'code'
+  | 'table'
+  | 'bookmark'
+  | 'divider'
+  | 'image';
+
+export interface Block {
+  id: string;
+  type: BlockType;
+  content: string;
+  checked?: boolean;       // todo
+  language?: string;       // code
+  calloutIcon?: string;    // callout
+  toggleBody?: string;     // toggle details content
+  isOpen?: boolean;        // toggle UI state
+  imageUrl?: string;       // image relative path or URL
+  caption?: string;        // image alt/caption
+  rows?: string[][];       // table rows (first row = header)
+  bookmarkUrl?: string;    // bookmark URL
+  bookmarkTitle?: string;  // bookmark title
+}
+
+export type ThemeMode =
+  | 'light'
+  | 'dark'
+  | 'system'
+  | 'spring'
+  | 'summer'
+  | 'autumn'
+  | 'winter'
+  | 'sunny'
+  | 'rainy'
+  | 'cloudy'
+  | 'night';
+
+export interface VaultInfo {
+  vaultPath: string;
+  vaultName: string;
+  theme: ThemeMode;
+  systemDark?: boolean;
+}
+
+export type AIProvider = 'gemini' | 'codex' | 'claude';
+export type DictationEngine = 'gemini' | 'openai' | 'browser';
+export type DictationLanguage = 'ko-KR' | 'en-US' | 'auto';
+
+export interface AISettings {
+  geminiApiKey: string;
+  geminiModel: string;
+  openaiApiKey: string;
+  codexMode: 'cli' | 'api';
+  codexModel: string;
+  claudeApiKey: string;
+  claudeMode: 'cli' | 'api';
+  claudeModel: string;
+  dictationEngine: DictationEngine;
+  dictationLanguage: DictationLanguage;
+  dictationCleanup: boolean;
+  detected?: {
+    codexPath: string | null;
+    geminiCliPath: string | null;
+    claudePath: string | null;
+    hasEnvGeminiKey: boolean;
+    hasEnvOpenAIKey: boolean;
+    hasEnvClaudeKey: boolean;
+  };
+}
+
+export interface AIRunPayload {
+  provider: AIProvider;
+  prompt: string;
+  context?: string;
+  pageTitle?: string;
+  model?: string;
+}
+
+export interface AIRunResult {
+  text: string;
+  modelUsed: string;
+  provider: AIProvider;
+}
+
+export interface TranscribePayload {
+  base64Audio: string;
+  mimeType: string;
+  language: DictationLanguage;
+  engine?: DictationEngine;
+  cleanup?: boolean;
+  previousText?: string;
+}
+
+export interface TranscribeResult {
+  text: string;
+  engine: string;
+}
+
+export interface GoogleDriveEntry {
+  account: string;
+  rootPath: string;
+  vaultTargetPath: string;
+}
+
+export interface CloudStatus {
+  activeProvider: 'google' | 'icloud' | 'local';
+  currentVaultPath: string;
+  googleDrives: GoogleDriveEntry[];
+  icloud: { rootPath: string; vaultTargetPath: string } | null;
+  localDefault: string;
+  gitAvailable: boolean;
+  gitRemote: string;
+  lastGitSyncAt: string | null;
+}
+
+export interface HistorySnapshot {
+  id: string;
+  createdAt: string;
+  size: number;
+  preview: string;
+  content: string;
+}
+
+export interface FolioBridge {
+  isElectron: boolean;
+  getVaultInfo: () => Promise<VaultInfo>;
+  chooseVaultFolder: () => Promise<{ vaultPath: string; vaultName: string; pages: PageDoc[] } | null>;
+  openInFinder: (filePath?: string) => Promise<boolean>;
+  listPages: () => Promise<PageDoc[]>;
+  savePage: (page: PageDoc) => Promise<PageDoc>;
+  deletePagePermanently: (pageId: string) => Promise<boolean>;
+  saveImageBuffer: (payload: { base64: string; ext: string; originalName: string }) => Promise<{ relativePath: string; url: string }>;
+  pickImage: () => Promise<{ relativePath: string; url: string } | null>;
+  importMarkdown: () => Promise<PageDoc[]>;
+  exportMarkdown: (payload: { page: PageDoc; includeFrontmatter: boolean }) => Promise<string | false>;
+  setTheme: (theme: ThemeMode) => Promise<boolean>;
+  getAISettings: () => Promise<AISettings>;
+  saveAISettings: (settings: Partial<AISettings>) => Promise<AISettings>;
+  runAI: (payload: AIRunPayload) => Promise<AIRunResult>;
+  transcribeAudio: (payload: TranscribePayload) => Promise<TranscribeResult>;
+  testAI: (payload: { provider: AIProvider; tempSettings?: Partial<AISettings> }) => Promise<{
+    ok: boolean;
+    provider: AIProvider;
+    modelUsed: string;
+    ms: number;
+  }>;
+  openExternal: (url: string) => Promise<boolean>;
+  getCloudStatus: () => Promise<CloudStatus>;
+  connectCloudDrive: (payload: { targetPath: string; copyExisting?: boolean }) => Promise<{
+    vaultPath: string;
+    vaultName: string;
+    cloudStatus: CloudStatus;
+    pages: PageDoc[];
+  }>;
+  syncGit: (payload: { remoteUrl?: string }) => Promise<{
+    ok: boolean;
+    message: string;
+    lastGitSyncAt: string;
+    pages: PageDoc[];
+  }>;
+  listHistory: (pageId: string) => Promise<HistorySnapshot[]>;
+  saveHistoryNow: (page: PageDoc) => Promise<boolean>;
+  exportPDF: (payload: { title: string }) => Promise<string | false>;
+  onVaultChanged?: (callback: () => void) => () => void;
+  onOpenQuickCapture?: (callback: () => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    folio?: FolioBridge;
+  }
+}

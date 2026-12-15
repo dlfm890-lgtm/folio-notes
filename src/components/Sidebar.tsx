@@ -1,0 +1,824 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ChevronRight,
+  ChevronDown,
+  Plus,
+  Search,
+  Trash2,
+  Star,
+  FileText,
+  Database,
+  FolderOpen,
+  Sun,
+  Moon,
+  Upload,
+  MoreHorizontal,
+  Copy,
+  Download,
+  RotateCcw,
+  X,
+  FolderSync,
+  CalendarDays,
+  Pencil,
+  Cloud,
+  Zap,
+  Hash,
+  Palette,
+} from 'lucide-react';
+import { CloudStatus, PageDoc, ThemeMode, VaultInfo } from '../types';
+import { THEME_PRESETS } from '../constants/presets';
+
+interface SidebarProps {
+  pages: PageDoc[];
+  activePageId: string | null;
+  vaultInfo: VaultInfo;
+  cloudStatus: CloudStatus | null;
+  width: number;
+  isDark: boolean;
+  themeMode: ThemeMode;
+  onResizeStart: (e: React.MouseEvent) => void;
+  onSelectPage: (id: string) => void;
+  onOpenDailyNote: () => void;
+  onOpenQuickCapture: () => void;
+  onOpenCloudSync: () => void;
+  onCreatePage: (parentId: string | null, type?: 'page' | 'database') => void;
+  onRenamePage: (pageId: string, newTitle: string) => void;
+  onDuplicatePage: (page: PageDoc) => void;
+  onToggleFavorite: (page: PageDoc) => void;
+  onTrashPage: (page: PageDoc) => void;
+  onRestorePage: (page: PageDoc) => void;
+  onDeleteForever: (pageId: string) => void;
+  onReparentPage: (pageId: string, newParentId: string | null) => void;
+  onOpenSearch: () => void;
+  onImportMarkdown: () => void;
+  onExportMarkdown: (page: PageDoc) => void;
+  onChooseVault: () => void;
+  onOpenVaultInFinder: () => void;
+  onSelectTheme: (theme: ThemeMode) => void;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  pages,
+  activePageId,
+  vaultInfo,
+  cloudStatus,
+  width,
+  themeMode,
+  onResizeStart,
+  onSelectPage,
+  onOpenDailyNote,
+  onOpenQuickCapture,
+  onOpenCloudSync,
+  onCreatePage,
+  onRenamePage,
+  onDuplicatePage,
+  onToggleFavorite,
+  onTrashPage,
+  onRestorePage,
+  onDeleteForever,
+  onReparentPage,
+  onOpenSearch,
+  onImportMarkdown,
+  onExportMarkdown,
+  onChooseVault,
+  onOpenVaultInFinder,
+  onSelectTheme,
+}) => {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({
+    pg_welcome: true,
+  });
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
+  const [trashQuery, setTrashQuery] = useState('');
+  const [menuPageId, setMenuPageId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState('');
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+
+  const activePages = useMemo(() => pages.filter((p) => !p.isTrashed), [pages]);
+  const trashedPages = useMemo(() => pages.filter((p) => p.isTrashed), [pages]);
+
+  const pageMap = useMemo(() => {
+    const map = new Map<string, PageDoc>();
+    activePages.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [activePages]);
+
+  // Children grouped by parentId (hide database row items inside sidebar tree unless database is expanded)
+  const childrenMap = useMemo(() => {
+    const map = new Map<string, PageDoc[]>();
+    for (const p of activePages) {
+      const parentExists = p.parentId && pageMap.has(p.parentId);
+      const key = parentExists ? p.parentId! : '__root__';
+      const arr = map.get(key) || [];
+      arr.push(p);
+      map.set(key, arr);
+    }
+    for (const arr of map.values()) {
+      arr.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    }
+    return map;
+  }, [activePages, pageMap]);
+
+  const favorites = useMemo(
+    () => activePages.filter((p) => p.isFavorite),
+    [activePages]
+  );
+
+  // Aggregate #tags from both database item props and inline markdown content
+  const tagMap = useMemo(() => {
+    const map = new Map<string, PageDoc[]>();
+    const inlineRegex = /(?:^|\s)#([가-힣a-zA-Z0-9_-]{1,24})/g;
+    for (const p of activePages) {
+      const pageTags = new Set<string>(p.props?.tags || []);
+      let m: RegExpExecArray | null;
+      inlineRegex.lastIndex = 0;
+      while ((m = inlineRegex.exec(p.content || '')) !== null) {
+        pageTags.add(m[1]);
+      }
+      for (const tag of pageTags) {
+        const arr = map.get(tag) || [];
+        arr.push(p);
+        map.set(tag, arr);
+      }
+    }
+    return map;
+  }, [activePages]);
+
+  const sortedTags = useMemo(
+    () => Array.from(tagMap.entries()).sort((a, b) => b[1].length - a[1].length),
+    [tagMap]
+  );
+
+  const isDescendant = (potentialChildId: string, ancestorId: string): boolean => {
+    let cur = pageMap.get(potentialChildId);
+    let guard = 0;
+    while (cur && cur.parentId && guard < 30) {
+      if (cur.parentId === ancestorId) return true;
+      cur = pageMap.get(cur.parentId);
+      guard++;
+    }
+    return false;
+  };
+
+  const toggleExpand = (id: string) => {
+    setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const renderTree = (parentKey: string, depth: number) => {
+    const list = childrenMap.get(parentKey) || [];
+    if (list.length === 0) return null;
+
+    return list.map((page) => {
+      const children = childrenMap.get(page.id) || [];
+      const isExpanded = Boolean(expanded[page.id]);
+      const isActive = activePageId === page.id;
+      const isDragTarget = dragOverId === page.id && draggedId !== page.id;
+
+      return (
+        <div key={page.id}>
+          <div
+            draggable
+            onDragStart={(e) => {
+              setDraggedId(page.id);
+              e.dataTransfer.setData('text/plain', page.id);
+              e.dataTransfer.effectAllowed = 'move';
+            }}
+            onDragEnd={() => {
+              setDraggedId(null);
+              setDragOverId(null);
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (draggedId && draggedId !== page.id && !isDescendant(page.id, draggedId)) {
+                setDragOverId(page.id);
+              }
+            }}
+            onDragLeave={() => {
+              if (dragOverId === page.id) setDragOverId(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const sourceId = draggedId || e.dataTransfer.getData('text/plain');
+              if (sourceId && sourceId !== page.id && !isDescendant(page.id, sourceId)) {
+                onReparentPage(sourceId, page.id);
+                setExpanded((prev) => ({ ...prev, [page.id]: true }));
+              }
+              setDraggedId(null);
+              setDragOverId(null);
+            }}
+            onClick={() => onSelectPage(page.id)}
+            style={{ paddingLeft: `${8 + depth * 15}px` }}
+            className={`group relative flex items-center gap-1 pr-2 py-[5px] mx-1.5 rounded-md cursor-pointer text-[13.5px] select-none transition-colors ${
+              isActive
+                ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-hover)]'
+            } ${isDragTarget ? 'ring-2 ring-blue-500/70 bg-blue-500/10' : ''}`}
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleExpand(page.id);
+              }}
+              className={`w-4 h-4 flex items-center justify-center rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] shrink-0 ${
+                children.length === 0 ? 'opacity-25 group-hover:opacity-60' : ''
+              }`}
+              title={isExpanded ? '접기' : '펼치기'}
+            >
+              {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+
+            <span className="w-5 text-center shrink-0 text-[14px] leading-none">
+              {page.icon ? (
+                page.icon
+              ) : page.type === 'database' ? (
+                <Database size={14} className="inline text-[var(--text-muted)]" />
+              ) : (
+                <FileText size={14} className="inline text-[var(--text-muted)]" />
+              )}
+            </span>
+
+            {renamingId === page.id ? (
+              <input
+                type="text"
+                autoFocus
+                value={renameText}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => setRenameText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    onRenamePage(page.id, renameText);
+                    setRenamingId(null);
+                  } else if (e.key === 'Escape') {
+                    setRenamingId(null);
+                  }
+                }}
+                onBlur={() => {
+                  onRenamePage(page.id, renameText);
+                  setRenamingId(null);
+                }}
+                className="flex-1 min-w-0 px-1.5 py-0.5 rounded bg-[var(--bg-primary)] border border-blue-500 text-[13px] outline-none"
+              />
+            ) : (
+              <span className="truncate flex-1">{page.title || '제목 없음'}</span>
+            )}
+
+            {page.type === 'database' && (
+              <span className="text-[10px] px-1 py-0.5 rounded bg-[var(--bg-active)] text-[var(--text-muted)] shrink-0 group-hover:hidden">
+                DB
+              </span>
+            )}
+
+            <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuPageId(menuPageId === page.id ? null : page.id);
+                }}
+                className="p-1 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                title="더보기"
+              >
+                <MoreHorizontal size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExpanded((prev) => ({ ...prev, [page.id]: true }));
+                  onCreatePage(page.id, 'page');
+                }}
+                className="p-1 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                title="하위 페이지 추가"
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+
+            {menuPageId === page.id && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuPageId(null);
+                  }}
+                />
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-2 top-8 z-40 w-44 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xl text-[13px]"
+                >
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      setRenameText(page.title || '');
+                      setRenamingId(page.id);
+                      setMenuPageId(null);
+                    }}
+                  >
+                    <Pencil size={14} />
+                    이름 바꾸기
+                  </button>
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      onToggleFavorite(page);
+                      setMenuPageId(null);
+                    }}
+                  >
+                    <Star size={14} className={page.isFavorite ? 'text-amber-400 fill-amber-400' : ''} />
+                    {page.isFavorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}
+                  </button>
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      onDuplicatePage(page);
+                      setMenuPageId(null);
+                    }}
+                  >
+                    <Copy size={14} />
+                    복제
+                  </button>
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      onExportMarkdown(page);
+                      setMenuPageId(null);
+                    }}
+                  >
+                    <Download size={14} />
+                    마크다운 내보내기
+                  </button>
+                  {page.parentId && (
+                    <button
+                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                      onClick={() => {
+                        onReparentPage(page.id, null);
+                        setMenuPageId(null);
+                      }}
+                    >
+                      <FolderOpen size={14} />
+                      최상위로 이동
+                    </button>
+                  )}
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-rose-500 hover:bg-rose-500/10"
+                    onClick={() => {
+                      onTrashPage(page);
+                      setMenuPageId(null);
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    휴지통으로 이동
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          {isExpanded && (
+            <div>
+              {children.length > 0 ? (
+                renderTree(page.id, depth + 1)
+              ) : (
+                <div
+                  style={{ paddingLeft: `${30 + depth * 15}px` }}
+                  className="py-1 text-[12px] text-[var(--text-muted)] select-none"
+                >
+                  하위 페이지 없음
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    });
+  };
+
+  const filteredTrash = trashedPages.filter((p) =>
+    (p.title || '제목 없음').toLowerCase().includes(trashQuery.toLowerCase())
+  );
+
+  return (
+    <aside
+      style={{ width }}
+      className="relative h-full shrink-0 flex flex-col bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] select-none"
+    >
+      {/* macOS Traffic Lights Drag Header */}
+      <div className="app-drag h-11 flex items-center justify-between pl-[78px] pr-2.5 shrink-0">
+        <button
+          type="button"
+          onClick={onChooseVault}
+          className="app-no-drag flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)] text-[13px] font-semibold truncate max-w-[145px]"
+          title={`보관함: ${vaultInfo.vaultPath}\n클릭하여 보관함 폴더 변경`}
+        >
+          <span className="w-4 h-4 rounded bg-gradient-to-br from-blue-500 to-indigo-500 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+            F
+          </span>
+          <span className="truncate">{vaultInfo.vaultName}</span>
+        </button>
+
+        <div className="app-no-drag flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onOpenVaultInFinder}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            title="Finder에서 마크다운 폴더 열기"
+          >
+            <FolderOpen size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onCreatePage(null, 'page')}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            title="새 페이지 (Cmd+N)"
+          >
+            <Plus size={15} />
+          </button>
+        </div>
+      </div>
+
+      {/* Quick Actions */}
+      <div className="px-2 pb-2 space-y-0.5">
+        <button
+          type="button"
+          onClick={onOpenSearch}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Search size={14} />
+            빠른 검색
+          </span>
+          <kbd className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] font-mono">
+            ⌘K
+          </kbd>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenDailyNote}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <CalendarDays size={14} className="text-amber-500" />
+            오늘의 노트
+          </span>
+          <kbd className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] font-mono">
+            ⌘⇧T
+          </kbd>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenQuickCapture}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Zap size={14} className="text-blue-500" />
+            빠른 메모
+          </span>
+          <kbd className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] font-mono">
+            ⌥⇧N
+          </kbd>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onCreatePage(null, 'database')}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <Database size={14} />
+          새 데이터베이스 (표/칸반/캘린더)
+        </button>
+
+        <button
+          type="button"
+          onClick={onImportMarkdown}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <Upload size={14} />
+          마크다운(.md) 불러오기
+        </button>
+      </div>
+
+      {/* Scrollable Tree */}
+      <div
+        className="flex-1 overflow-y-auto py-1 space-y-4"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          if (e.target === e.currentTarget && draggedId) {
+            onReparentPage(draggedId, null);
+            setDraggedId(null);
+            setDragOverId(null);
+          }
+        }}
+      >
+        {/* Favorites */}
+        {favorites.length > 0 && (
+          <div>
+            <div className="px-3.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              즐겨찾기
+            </div>
+            <div className="space-y-0.5">
+              {favorites.map((fav) => (
+                <div
+                  key={`fav-${fav.id}`}
+                  onClick={() => onSelectPage(fav.id)}
+                  className={`flex items-center gap-2 px-3 py-[5px] mx-1.5 rounded-md cursor-pointer text-[13.5px] transition-colors ${
+                    activePageId === fav.id
+                      ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                      : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <span className="text-[14px] shrink-0">
+                    {fav.icon || (fav.type === 'database' ? '🗂️' : '📄')}
+                  </span>
+                  <span className="truncate flex-1">{fav.title || '제목 없음'}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Personal Pages Tree */}
+        <div>
+          <div className="flex items-center justify-between px-3.5 pb-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              개인 페이지
+            </span>
+            <button
+              type="button"
+              onClick={() => onCreatePage(null, 'page')}
+              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              title="최상위 페이지 추가"
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+          <div className="space-y-0.5">{renderTree('__root__', 0)}</div>
+        </div>
+
+        {/* Tags Browser */}
+        {sortedTags.length > 0 && (
+          <div className="px-2">
+            <div className="px-1.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
+              <Hash size={11} />
+              태그
+            </div>
+            <div className="flex flex-wrap gap-1 px-1">
+              {sortedTags.slice(0, 14).map(([tag, list]) => {
+                const active = selectedTag === tag;
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setSelectedTag(active ? null : tag)}
+                    className={`px-2 py-0.5 rounded-md text-[11.5px] transition-colors ${
+                      active
+                        ? 'bg-blue-600 text-white font-medium'
+                        : 'bg-[var(--bg-active)]/70 text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    #{tag} <span className="opacity-70">{list.length}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {selectedTag && tagMap.get(selectedTag) && (
+              <div className="mt-2 space-y-0.5 border-l-2 border-blue-500/40 pl-2 ml-1">
+                {tagMap.get(selectedTag)!.map((p) => (
+                  <div
+                    key={`tag-${p.id}`}
+                    onClick={() => onSelectPage(p.id)}
+                    className="flex items-center gap-1.5 px-2 py-1 rounded-md cursor-pointer text-[12.5px] hover:bg-[var(--bg-hover)] truncate"
+                  >
+                    <span>{p.icon || '📄'}</span>
+                    <span className="truncate">{p.title || '제목 없음'}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Footer: Cloud Sync, Trash, Vault Switch & Theme */}
+      <div className="p-2 border-t border-[var(--border-subtle)] space-y-0.5">
+        <button
+          type="button"
+          onClick={onOpenCloudSync}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Cloud
+              size={14}
+              className={
+                cloudStatus?.activeProvider === 'google'
+                  ? 'text-emerald-500'
+                  : cloudStatus?.activeProvider === 'icloud'
+                  ? 'text-blue-500'
+                  : ''
+              }
+            />
+            클라우드 동기화
+          </span>
+          <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-active)]">
+            {cloudStatus?.activeProvider === 'google'
+              ? 'Google'
+              : cloudStatus?.activeProvider === 'icloud'
+              ? 'iCloud'
+              : '로컬'}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTrashOpen((v) => !v)}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Trash2 size={14} />
+            휴지통
+          </span>
+          {trashedPages.length > 0 && (
+            <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-[var(--bg-active)]">
+              {trashedPages.length}
+            </span>
+          )}
+        </button>
+
+        <div className="flex items-center justify-between gap-1 pt-0.5">
+          <button
+            type="button"
+            onClick={onChooseVault}
+            className="flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] truncate"
+            title={vaultInfo.vaultPath}
+          >
+            <FolderSync size={13} className="shrink-0" />
+            <span className="truncate">보관함 변경</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setThemeOpen((v) => !v)}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-w-[130px]"
+            title="테마 변경"
+          >
+            <Palette size={13} className="shrink-0" />
+            <span className="truncate">
+              {THEME_PRESETS.find((t) => t.id === themeMode)?.label || '테마'}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Theme Picker Popover (Essentials / Seasons / Atmosphere) */}
+      {themeOpen && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setThemeOpen(false)} />
+          <div className="absolute left-3 bottom-14 z-50 w-[308px] max-h-[480px] overflow-y-auto p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl space-y-3.5 text-[12.5px]">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold flex items-center gap-1.5">
+                <Palette size={14} className="text-blue-500" />
+                Appearance
+              </span>
+              <button
+                type="button"
+                onClick={() => setThemeOpen(false)}
+                className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            {(
+              [
+                { group: 'basic', title: 'Essentials · 기본' },
+                { group: 'season', title: 'Seasons · 계절' },
+                { group: 'weather', title: 'Atmosphere · 날씨' },
+              ] as const
+            ).map(({ group, title }) => (
+              <div key={group} className="space-y-1.5">
+                <div className="text-[10.5px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+                  {title}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {THEME_PRESETS.filter((t) => t.group === group).map((preset) => {
+                    const active = themeMode === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectTheme(preset.id);
+                          setThemeOpen(false);
+                        }}
+                        className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border text-left transition-all ${
+                          active
+                            ? 'border-blue-500 bg-blue-500/10'
+                            : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-semibold truncate leading-tight">
+                            {preset.label}
+                          </div>
+                          <div className="text-[10.5px] text-[var(--text-muted)] truncate mt-0.5">
+                            {preset.subtitle}
+                          </div>
+                        </div>
+                        <span className="flex items-center -space-x-1 shrink-0">
+                          {preset.swatches.map((hex, i) => (
+                            <span
+                              key={i}
+                              style={{ backgroundColor: hex }}
+                              className="w-3 h-3 rounded-full border border-black/15"
+                            />
+                          ))}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* Trash Popover */}
+      {trashOpen && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setTrashOpen(false)} />
+          <div className="absolute left-3 bottom-24 z-50 w-80 max-h-96 flex flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-3 py-2.5 border-b border-[var(--border-subtle)]">
+              <span className="text-[13px] font-semibold">휴지통 (.trash)</span>
+              <button
+                type="button"
+                onClick={() => setTrashOpen(false)}
+                className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="p-2 border-b border-[var(--border-subtle)]">
+              <input
+                type="text"
+                value={trashQuery}
+                onChange={(e) => setTrashQuery(e.target.value)}
+                placeholder="삭제된 페이지 검색..."
+                className="w-full px-2.5 py-1.5 text-[12.5px] rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] outline-none focus:border-blue-500"
+              />
+            </div>
+            <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+              {filteredTrash.length === 0 ? (
+                <div className="py-8 text-center text-[12.5px] text-[var(--text-muted)]">
+                  휴지통이 비어 있습니다.
+                </div>
+              ) : (
+                filteredTrash.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[13px]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span>{p.icon || '📄'}</span>
+                      <span className="truncate">{p.title || '제목 없음'}</span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onRestorePage(p)}
+                        className="p-1 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-blue-500"
+                        title="복원"
+                      >
+                        <RotateCcw size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteForever(p.id)}
+                        className="p-1 rounded hover:bg-rose-500/15 text-[var(--text-muted)] hover:text-rose-500"
+                        title="영구 삭제"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Resize Handle */}
+      <div
+        onMouseDown={onResizeStart}
+        className="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-blue-500/40 transition-colors"
+      />
+    </aside>
+  );
+};

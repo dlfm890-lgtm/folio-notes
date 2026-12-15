@@ -1,0 +1,40 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('folio', {
+  isElectron: true,
+  getVaultInfo: () => ipcRenderer.invoke('vault:getInfo'),
+  chooseVaultFolder: () => ipcRenderer.invoke('vault:chooseFolder'),
+  openInFinder: (filePath) => ipcRenderer.invoke('vault:openInFinder', filePath),
+  listPages: () => ipcRenderer.invoke('vault:listPages'),
+  savePage: (page) => ipcRenderer.invoke('vault:savePage', page),
+  deletePagePermanently: (pageId) => ipcRenderer.invoke('vault:deletePagePermanently', pageId),
+  saveImageBuffer: (payload) => ipcRenderer.invoke('vault:saveImageBuffer', payload),
+  pickImage: () => ipcRenderer.invoke('vault:pickImage'),
+  importMarkdown: () => ipcRenderer.invoke('vault:importMarkdown'),
+  exportMarkdown: (payload) => ipcRenderer.invoke('vault:exportMarkdown', payload),
+  setTheme: (theme) => ipcRenderer.invoke('app:setTheme', theme),
+  // AI & Voice Dictation
+  getAISettings: () => ipcRenderer.invoke('ai:getSettings'),
+  saveAISettings: (settings) => ipcRenderer.invoke('ai:saveSettings', settings),
+  runAI: (payload) => ipcRenderer.invoke('ai:run', payload),
+  transcribeAudio: (payload) => ipcRenderer.invoke('ai:transcribe', payload),
+  testAI: (payload) => ipcRenderer.invoke('ai:test', payload),
+  openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
+  // Cloud Sync, History, PDF, Quick Capture
+  getCloudStatus: () => ipcRenderer.invoke('cloud:getStatus'),
+  connectCloudDrive: (payload) => ipcRenderer.invoke('cloud:connectDrive', payload),
+  syncGit: (payload) => ipcRenderer.invoke('cloud:syncGit', payload),
+  listHistory: (pageId) => ipcRenderer.invoke('history:list', pageId),
+  saveHistoryNow: (page) => ipcRenderer.invoke('history:saveNow', page),
+  exportPDF: (payload) => ipcRenderer.invoke('vault:exportPDF', payload),
+  onVaultChanged: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('vault:changed', listener);
+    return () => ipcRenderer.removeListener('vault:changed', listener);
+  },
+  onOpenQuickCapture: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('app:openQuickCapture', listener);
+    return () => ipcRenderer.removeListener('app:openQuickCapture', listener);
+  },
+});

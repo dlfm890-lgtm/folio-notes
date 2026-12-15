@@ -1,0 +1,328 @@
+import React, { useMemo, useState } from 'react';
+import {
+  PanelLeft,
+  Star,
+  Code2,
+  Download,
+  FolderOpen,
+  Trash2,
+  Check,
+  ChevronRight,
+  Mic,
+  Sparkles,
+  Settings,
+  Type,
+  History,
+  FileDown,
+} from 'lucide-react';
+import { PageDoc, PageFontStyle } from '../types';
+
+interface TopBarProps {
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
+  page: PageDoc | null;
+  breadcrumbs: PageDoc[];
+  onSelectPage: (id: string) => void;
+  saveStatus: 'saved' | 'saving';
+  showRawMarkdown: boolean;
+  onToggleRawMarkdown: () => void;
+  dictationOpen: boolean;
+  onToggleDictation: () => void;
+  aiOpen: boolean;
+  onToggleAI: () => void;
+  onOpenSettings: () => void;
+  onOpenHistory: () => void;
+  onExportPDF: () => void;
+  onUpdatePageStyle: (patch: { fontStyle?: PageFontStyle; fullWidth?: boolean }) => void;
+  onToggleFavorite: () => void;
+  onExportMarkdown: () => void;
+  onOpenInFinder: () => void;
+  onTrashPage: () => void;
+}
+
+export const TopBar: React.FC<TopBarProps> = ({
+  sidebarOpen,
+  onToggleSidebar,
+  page,
+  breadcrumbs,
+  onSelectPage,
+  saveStatus,
+  showRawMarkdown,
+  onToggleRawMarkdown,
+  dictationOpen,
+  onToggleDictation,
+  aiOpen,
+  onToggleAI,
+  onOpenSettings,
+  onOpenHistory,
+  onExportPDF,
+  onUpdatePageStyle,
+  onToggleFavorite,
+  onExportMarkdown,
+  onOpenInFinder,
+  onTrashPage,
+}) => {
+  const [styleOpen, setStyleOpen] = useState(false);
+
+  const headings = useMemo(() => {
+    if (!page?.content) return [];
+    const out: { level: number; text: string }[] = [];
+    for (const line of page.content.split('\n')) {
+      const m = line.match(/^(#{1,3})\s+(.+)$/);
+      if (m) out.push({ level: m[1].length, text: m[2].trim() });
+    }
+    return out;
+  }, [page?.content]);
+  return (
+    <header
+      className={`app-drag h-11 shrink-0 flex items-center justify-between px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 backdrop-blur-sm select-none ${
+        sidebarOpen ? '' : 'pl-[78px]'
+      }`}
+    >
+      {/* Left: Sidebar toggle + Breadcrumbs */}
+      <div className="app-no-drag flex items-center gap-1 min-w-0">
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
+          title="사이드바 토글 (Cmd+\)"
+        >
+          <PanelLeft size={15} />
+        </button>
+
+        {breadcrumbs.length > 0 && (
+          <nav className="flex items-center gap-0.5 text-[13px] min-w-0 overflow-hidden ml-1">
+            {breadcrumbs.map((crumb, idx) => {
+              const isLast = idx === breadcrumbs.length - 1;
+              return (
+                <React.Fragment key={crumb.id}>
+                  {idx > 0 && (
+                    <ChevronRight size={13} className="text-[var(--text-muted)] shrink-0" />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onSelectPage(crumb.id)}
+                    className={`flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)] truncate max-w-[180px] ${
+                      isLast
+                        ? 'text-[var(--text-primary)] font-medium'
+                        : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {crumb.icon && <span className="text-[13px]">{crumb.icon}</span>}
+                    <span className="truncate">{crumb.title || '제목 없음'}</span>
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </nav>
+        )}
+      </div>
+
+      {/* Right: Save indicator + Actions */}
+      {page && (
+        <div className="app-no-drag flex items-center gap-1 shrink-0">
+          <span className="text-[11.5px] text-[var(--text-muted)] mr-1.5 flex items-center gap-1">
+            {saveStatus === 'saving' ? (
+              '저장 중...'
+            ) : (
+              <>
+                <Check size={12} className="text-emerald-500" />
+                <span>{page.fileName || '저장됨'}</span>
+              </>
+            )}
+          </span>
+
+          <button
+            type="button"
+            onClick={onToggleDictation}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[12px] transition-colors ${
+              dictationOpen
+                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 font-medium'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="음성 받아쓰기 (Cmd+Shift+D)"
+          >
+            <Mic size={14} />
+            <span className="hidden md:inline">받아쓰기</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleAI}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[12px] transition-colors ${
+              aiOpen
+                ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 font-medium'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="Gemini · Codex AI 어시스턴트 (Cmd+J)"
+          >
+            <Sparkles size={14} />
+            <span className="hidden md:inline">AI</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            title="AI 및 받아쓰기 설정 (Cmd+,)"
+          >
+            <Settings size={14} />
+          </button>
+
+          <div className="w-px h-4 bg-[var(--border-subtle)] mx-0.5" />
+
+          <button
+            type="button"
+            onClick={onToggleRawMarkdown}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[12px] transition-colors ${
+              showRawMarkdown
+                ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 font-medium'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="마크다운(.md) 원본 보기/편집"
+          >
+            <Code2 size={14} />
+            <span className="hidden lg:inline">.md 원본</span>
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setStyleOpen((v) => !v)}
+              className={`p-1.5 rounded-md transition-colors ${
+                styleOpen
+                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+              title="페이지 스타일 · 목차"
+            >
+              <Type size={15} />
+            </button>
+
+            {styleOpen && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setStyleOpen(false)} />
+                <div className="absolute right-0 top-9 z-40 w-64 p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl space-y-3 text-[12.5px]">
+                  <div>
+                    <div className="text-[11px] font-semibold text-[var(--text-muted)] mb-1.5">
+                      글꼴 스타일
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'sans', label: '기본', cls: 'font-sans' },
+                          { id: 'serif', label: '명조', cls: 'font-serif' },
+                          { id: 'mono', label: '고정폭', cls: 'font-mono' },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => onUpdatePageStyle({ fontStyle: f.id })}
+                          className={`py-1.5 rounded-lg border text-center ${f.cls} ${
+                            (page.fontStyle || 'sans') === f.id
+                              ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400 font-semibold'
+                              : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <div className="text-[14px]">Ag</div>
+                          <div className="text-[11px]">{f.label}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between cursor-pointer pt-1 border-t border-[var(--border-subtle)]">
+                    <span>전체 너비로 보기</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(page.fullWidth)}
+                      onChange={(e) => onUpdatePageStyle({ fullWidth: e.target.checked })}
+                      className="rounded accent-blue-500 w-4 h-4"
+                    />
+                  </label>
+
+                  {headings.length > 0 && (
+                    <div className="pt-2 border-t border-[var(--border-subtle)]">
+                      <div className="text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                        문서 목차
+                      </div>
+                      <div className="max-h-40 overflow-y-auto space-y-1">
+                        {headings.map((h, i) => (
+                          <div
+                            key={i}
+                            style={{ paddingLeft: `${(h.level - 1) * 10}px` }}
+                            className="text-[12px] truncate text-[var(--text-primary)]/85"
+                          >
+                            {h.text}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleFavorite}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            title={page.isFavorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}
+          >
+            <Star
+              size={15}
+              className={page.isFavorite ? 'text-amber-400 fill-amber-400' : ''}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            title="버전 히스토리 (스냅샷 복원)"
+          >
+            <History size={15} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onExportPDF}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            title="PDF로 내보내기 (Cmd+P)"
+          >
+            <FileDown size={15} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onExportMarkdown}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            title="마크다운(.md)으로 내보내기"
+          >
+            <Download size={15} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenInFinder}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            title="Finder에서 파일 보기"
+          >
+            <FolderOpen size={15} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onTrashPage}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10"
+            title="휴지통으로 이동"
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
+      )}
+    </header>
+  );
+};

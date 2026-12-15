@@ -1,0 +1,520 @@
+import {
+  AIRunPayload,
+  AIRunResult,
+  AISettings,
+  CloudStatus,
+  HistorySnapshot,
+  PageDoc,
+  ThemeMode,
+  TranscribePayload,
+  TranscribeResult,
+  VaultInfo,
+} from '../types';
+
+const WEB_PAGES_KEY = 'folio_web_pages_v1';
+const WEB_ASSETS_KEY = 'folio_web_assets';
+const WEB_THEME_KEY = 'folio_web_theme';
+const WEB_AI_KEY = 'folio_web_ai_settings';
+
+const DEFAULT_WEB_AI: AISettings = {
+  geminiApiKey: '',
+  geminiModel: 'gemini-3.5-flash-lite',
+  openaiApiKey: '',
+  codexMode: 'cli',
+  codexModel: '',
+  claudeApiKey: '',
+  claudeMode: 'api',
+  claudeModel: 'claude-sonnet-4-20250514',
+  dictationEngine: 'browser',
+  dictationLanguage: 'ko-KR',
+  dictationCleanup: true,
+  detected: {
+    codexPath: null,
+    geminiCliPath: null,
+    claudePath: null,
+    hasEnvGeminiKey: false,
+    hasEnvOpenAIKey: false,
+    hasEnvClaudeKey: false,
+  },
+};
+
+function buildWebStarterPages(): PageDoc[] {
+  const now = new Date();
+  const iso = now.toISOString();
+  const formatDay = (offset: number) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + offset);
+    return d.toISOString().slice(0, 10);
+  };
+
+  return [
+    {
+      id: 'pg_welcome',
+      title: 'Folio 시작 가이드',
+      icon: '✨',
+      cover: 'gradient-aurora',
+      parentId: null,
+      order: 0,
+      isFavorite: true,
+      isTrashed: false,
+      type: 'page',
+      fileName: 'Folio 시작 가이드.md',
+      createdAt: iso,
+      updatedAt: iso,
+      content: `# 나만의 로컬 마크다운 노션, Folio에 오신 것을 환영합니다
+
+> [!NOTE] 💡 모든 노트는 내 Mac의 실제 \`.md\` 파일로 저장됩니다.
+
+## 핵심 단축키 & 사용법
+
+- [x] 슬래시(\`/\`)를 입력해 블록 메뉴 열기 (\`/제목\`, \`/할일\`, \`/토글\`, \`/코드\`, \`/이미지\`)
+- [x] \`Cmd + K\`로 모든 페이지와 본문 내용 빠르게 검색하기
+- [ ] 텍스트를 드래그해 **굵게**, *기울임*, \`인라인 코드\` 서식 적용하기
+- [ ] 이미지 파일이나 스크린샷을 \`Cmd + V\`로 바로 붙여넣기
+
+<details>
+<summary>토글 블록을 클릭해 숨겨진 팁 확인하기</summary>
+
+마크다운 단축 문법(\`# \`, \`## \`, \`- \`, \`1. \`, \`[] \`, \`> \`, \`---\`)도 바로 동작합니다!
+</details>
+
+\`\`\`typescript
+const workspace = {
+  name: 'Folio',
+  storage: 'Local Markdown (.md)',
+  views: ['Block Editor', 'Table', 'Kanban', 'Calendar'],
+};
+\`\`\`
+`,
+    },
+    {
+      id: 'pg_quick_notes',
+      title: '빠른 메모 & 아이디어',
+      icon: '📝',
+      cover: null,
+      parentId: 'pg_welcome',
+      order: 0,
+      isFavorite: false,
+      isTrashed: false,
+      type: 'page',
+      fileName: '빠른 메모 & 아이디어.md',
+      createdAt: iso,
+      updatedAt: iso,
+      content: `## 오늘의 메모
+
+- 주말에 읽을 책 목록 정리하기
+- 사이드바에서 페이지 위에 마우스를 올리고 \`+\` 버튼을 눌러 하위 페이지 생성하기
+`,
+    },
+    {
+      id: 'db_tasks',
+      title: '개인 프로젝트 & 할 일',
+      icon: '🗂️',
+      cover: 'gradient-sunset',
+      parentId: null,
+      order: 1,
+      isFavorite: true,
+      isTrashed: false,
+      type: 'database',
+      fileName: '개인 프로젝트 & 할 일.md',
+      dbSchema: {
+        activeView: 'board',
+        statuses: [
+          { id: 'todo', label: '할 일', color: 'gray' },
+          { id: 'in_progress', label: '진행 중', color: 'blue' },
+          { id: 'review', label: '검토', color: 'amber' },
+          { id: 'done', label: '완료', color: 'emerald' },
+        ],
+      },
+      createdAt: iso,
+      updatedAt: iso,
+      content: `개인 업무와 프로젝트를 **표 / 칸반 보드 / 캘린더** 뷰로 자유롭게 전환하며 관리해 보세요.`,
+    },
+    {
+      id: 'pg_task_1',
+      title: '주간 독서 노트 정리',
+      icon: '📚',
+      cover: null,
+      parentId: 'db_tasks',
+      order: 0,
+      isFavorite: false,
+      isTrashed: false,
+      type: 'page',
+      fileName: '주간 독서 노트 정리.md',
+      props: {
+        status: '진행 중',
+        priority: '높음',
+        dueDate: formatDay(0),
+        tags: ['독서', '개인'],
+        done: false,
+      },
+      createdAt: iso,
+      updatedAt: iso,
+      content: `## 인상 깊은 문장 모음
+
+- 작은 습관이 복리로 쌓여 큰 변화를 만든다.
+`,
+    },
+    {
+      id: 'pg_task_2',
+      title: '운동 루틴 계획 세우기',
+      icon: '🏃',
+      cover: null,
+      parentId: 'db_tasks',
+      order: 1,
+      isFavorite: false,
+      isTrashed: false,
+      type: 'page',
+      fileName: '운동 루틴 계획 세우기.md',
+      props: {
+        status: '할 일',
+        priority: '보통',
+        dueDate: formatDay(2),
+        tags: ['건강'],
+        done: false,
+      },
+      createdAt: iso,
+      updatedAt: iso,
+      content: `## 주 3회 러닝 & 근력 루틴\n\n- 월/수/금: 30분 조깅`,
+    },
+    {
+      id: 'pg_task_3',
+      title: '여행 체크리스트 작성',
+      icon: '✈️',
+      cover: null,
+      parentId: 'db_tasks',
+      order: 2,
+      isFavorite: false,
+      isTrashed: false,
+      type: 'page',
+      fileName: '여행 체크리스트 작성.md',
+      props: {
+        status: '검토',
+        priority: '높음',
+        dueDate: formatDay(4),
+        tags: ['여행', '개인'],
+        done: false,
+      },
+      createdAt: iso,
+      updatedAt: iso,
+      content: `- [x] 여권 확인\n- [ ] 충전기 챙기기`,
+    },
+    {
+      id: 'pg_task_4',
+      title: '개인 지식 보관함 세팅',
+      icon: '⚙️',
+      cover: null,
+      parentId: 'db_tasks',
+      order: 3,
+      isFavorite: false,
+      isTrashed: false,
+      type: 'page',
+      fileName: '개인 지식 보관함 세팅.md',
+      props: {
+        status: '완료',
+        priority: '낮음',
+        dueDate: formatDay(-1),
+        tags: ['생산성'],
+        done: true,
+      },
+      createdAt: iso,
+      updatedAt: iso,
+      content: `로컬 마크다운 폴더 기반의 Folio 세팅 완료!`,
+    },
+  ];
+}
+
+function loadWebPages(): PageDoc[] {
+  try {
+    const raw = localStorage.getItem(WEB_PAGES_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+  const starter = buildWebStarterPages();
+  localStorage.setItem(WEB_PAGES_KEY, JSON.stringify(starter));
+  return starter;
+}
+
+function saveWebPages(pages: PageDoc[]) {
+  localStorage.setItem(WEB_PAGES_KEY, JSON.stringify(pages));
+}
+
+export const storage = {
+  isElectron(): boolean {
+    return Boolean(window.folio?.isElectron);
+  },
+
+  async getVaultInfo(): Promise<VaultInfo> {
+    if (window.folio) {
+      return window.folio.getVaultInfo();
+    }
+    const theme = (localStorage.getItem(WEB_THEME_KEY) as ThemeMode) || 'system';
+    return {
+      vaultPath: '~/Documents/FolioVault (웹 미리보기)',
+      vaultName: 'FolioVault',
+      theme,
+      systemDark: window.matchMedia('(prefers-color-scheme: dark)').matches,
+    };
+  },
+
+  async chooseVaultFolder() {
+    if (window.folio) {
+      return window.folio.chooseVaultFolder();
+    }
+    return null;
+  },
+
+  async openInFinder(filePath?: string) {
+    if (window.folio) {
+      return window.folio.openInFinder(filePath);
+    }
+    return false;
+  },
+
+  async listPages(): Promise<PageDoc[]> {
+    if (window.folio) {
+      return window.folio.listPages();
+    }
+    return loadWebPages();
+  },
+
+  async savePage(page: PageDoc): Promise<PageDoc> {
+    if (window.folio) {
+      return window.folio.savePage(page);
+    }
+    const pages = loadWebPages();
+    const updated: PageDoc = {
+      ...page,
+      updatedAt: new Date().toISOString(),
+      fileName: `${(page.title || '제목 없음').trim()}.md`,
+    };
+    const idx = pages.findIndex((p) => p.id === page.id);
+    if (idx >= 0) pages[idx] = updated;
+    else pages.push(updated);
+    saveWebPages(pages);
+    return updated;
+  },
+
+  async deletePagePermanently(pageId: string): Promise<boolean> {
+    if (window.folio) {
+      return window.folio.deletePagePermanently(pageId);
+    }
+    const pages = loadWebPages().filter((p) => p.id !== pageId);
+    saveWebPages(pages);
+    return true;
+  },
+
+  async saveImageFile(file: File): Promise<{ relativePath: string; url: string }> {
+    const ext = file.name.split('.').pop() || 'png';
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+
+    if (window.folio) {
+      const base64 = dataUrl.split(',')[1] || '';
+      return window.folio.saveImageBuffer({
+        base64,
+        ext,
+        originalName: file.name || 'pasted-image.png',
+      });
+    }
+
+    const relPath = `_assets/${Date.now()}-${file.name || 'image.png'}`;
+    try {
+      const map = JSON.parse(localStorage.getItem(WEB_ASSETS_KEY) || '{}');
+      map[relPath] = dataUrl;
+      localStorage.setItem(WEB_ASSETS_KEY, JSON.stringify(map));
+    } catch {
+      // ignore quota error
+    }
+    return { relativePath: relPath, url: dataUrl };
+  },
+
+  async pickImage(): Promise<{ relativePath: string; url: string } | null> {
+    if (window.folio) {
+      return window.folio.pickImage();
+    }
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return resolve(null);
+        const saved = await storage.saveImageFile(file);
+        resolve(saved);
+      };
+      input.click();
+    });
+  },
+
+  async importMarkdown(): Promise<PageDoc[]> {
+    if (window.folio) {
+      return window.folio.importMarkdown();
+    }
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.md,.markdown,.txt';
+      input.multiple = true;
+      input.onchange = async () => {
+        const files = Array.from(input.files || []);
+        const imported: PageDoc[] = [];
+        for (const file of files) {
+          const text = await file.text();
+          const nowIso = new Date().toISOString();
+          const page: PageDoc = {
+            id: `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+            title: file.name.replace(/\.(md|markdown|txt)$/i, ''),
+            icon: '📄',
+            cover: null,
+            parentId: null,
+            order: Date.now(),
+            isFavorite: false,
+            isTrashed: false,
+            type: 'page',
+            content: text,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          imported.push(await storage.savePage(page));
+        }
+        resolve(imported);
+      };
+      input.click();
+    });
+  },
+
+  async exportMarkdown(page: PageDoc, includeFrontmatter = false): Promise<string | false> {
+    if (window.folio) {
+      return window.folio.exportMarkdown({ page, includeFrontmatter });
+    }
+    const body = includeFrontmatter
+      ? `---\nid: ${page.id}\ntitle: "${page.title}"\n---\n\n${page.content}`
+      : `# ${page.title}\n\n${page.content}`;
+    const blob = new Blob([body], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(page.title || '제목 없음').trim()}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    return a.download;
+  },
+
+  async setTheme(theme: ThemeMode) {
+    if (window.folio) {
+      return window.folio.setTheme(theme);
+    }
+    localStorage.setItem(WEB_THEME_KEY, theme);
+    return true;
+  },
+
+  async getAISettings(): Promise<AISettings> {
+    if (window.folio) {
+      return window.folio.getAISettings();
+    }
+    try {
+      const raw = localStorage.getItem(WEB_AI_KEY);
+      if (raw) return { ...DEFAULT_WEB_AI, ...JSON.parse(raw) };
+    } catch {
+      // ignore
+    }
+    return DEFAULT_WEB_AI;
+  },
+
+  async saveAISettings(settings: Partial<AISettings>): Promise<AISettings> {
+    if (window.folio) {
+      return window.folio.saveAISettings(settings);
+    }
+    const cur = await storage.getAISettings();
+    const next = { ...cur, ...settings };
+    localStorage.setItem(WEB_AI_KEY, JSON.stringify(next));
+    return next;
+  },
+
+  async runAI(payload: AIRunPayload): Promise<AIRunResult> {
+    if (window.folio) {
+      return window.folio.runAI(payload);
+    }
+    throw new Error('AI 연동은 Electron 데스크톱 앱에서 실행할 때 사용할 수 있습니다.');
+  },
+
+  async transcribeAudio(payload: TranscribePayload): Promise<TranscribeResult> {
+    if (window.folio) {
+      return window.folio.transcribeAudio(payload);
+    }
+    throw new Error('서버 음성 인식은 Electron 데스크톱 앱에서 사용할 수 있습니다. 브라우저 음성인식 모드를 선택해 주세요.');
+  },
+
+  async testAI(provider: 'gemini' | 'codex' | 'claude', tempSettings?: Partial<AISettings>) {
+    if (window.folio) {
+      return window.folio.testAI({ provider, tempSettings });
+    }
+    throw new Error('연결 테스트는 Electron 데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async openExternal(url: string) {
+    if (window.folio) {
+      return window.folio.openExternal(url);
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return true;
+  },
+
+  async getCloudStatus(): Promise<CloudStatus> {
+    if (window.folio) {
+      return window.folio.getCloudStatus();
+    }
+    return {
+      activeProvider: 'local',
+      currentVaultPath: '~/Documents/FolioVault',
+      googleDrives: [],
+      icloud: null,
+      localDefault: '~/Documents/FolioVault',
+      gitAvailable: false,
+      gitRemote: '',
+      lastGitSyncAt: null,
+    };
+  },
+
+  async connectCloudDrive(targetPath: string, copyExisting = true) {
+    if (window.folio) {
+      return window.folio.connectCloudDrive({ targetPath, copyExisting });
+    }
+    throw new Error('클라우드 드라이브 연동은 데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async syncGit(remoteUrl?: string) {
+    if (window.folio) {
+      return window.folio.syncGit({ remoteUrl });
+    }
+    throw new Error('Git 동기화는 데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async listHistory(pageId: string): Promise<HistorySnapshot[]> {
+    if (window.folio) {
+      return window.folio.listHistory(pageId);
+    }
+    return [];
+  },
+
+  async saveHistoryNow(page: PageDoc): Promise<boolean> {
+    if (window.folio) {
+      return window.folio.saveHistoryNow(page);
+    }
+    return false;
+  },
+
+  async exportPDF(title: string): Promise<string | false> {
+    if (window.folio) {
+      return window.folio.exportPDF({ title });
+    }
+    window.print();
+    return false;
+  },
+};
