@@ -260,6 +260,10 @@ export interface FolioBridge {
     folders: string[];
     pages: PageDoc[];
   }>;
+  moveFolder: (payload: { sourcePath: string; targetParentPath: string }) => Promise<{
+    folders: string[];
+    pages: PageDoc[];
+  }>;
   deleteFolder: (relativePath: string) => Promise<{
     folders: string[];
     pages: PageDoc[];

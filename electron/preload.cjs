@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('folio', {
   listFolders: () => ipcRenderer.invoke('vault:listFolders'),
   createFolder: (relativePath) => ipcRenderer.invoke('vault:createFolder', relativePath),
   renameFolder: (payload) => ipcRenderer.invoke('vault:renameFolder', payload),
+  moveFolder: (payload) => ipcRenderer.invoke('vault:moveFolder', payload),
   deleteFolder: (relativePath) => ipcRenderer.invoke('vault:deleteFolder', relativePath),
   openFolderInExplorer: (relativePath) => ipcRenderer.invoke('vault:openFolderInExplorer', relativePath),
   savePage: (page) => ipcRenderer.invoke('vault:savePage', page),

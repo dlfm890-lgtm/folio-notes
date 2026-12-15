@@ -574,6 +574,47 @@ export const App: React.FC = () => {
     [showToast]
   );
 
+  const handleMoveFolder = useCallback(
+    async (sourcePath: string, targetParentPath: string) => {
+      try {
+        const res = await storage.moveFolder(sourcePath, targetParentPath);
+        setFolders(res.folders);
+        setPages(res.pages);
+        showToast(
+          targetParentPath
+            ? `폴더를 /${targetParentPath} 안으로 이동했습니다.`
+            : `폴더를 최상위(루트)로 꺼냈습니다.`
+        );
+      } catch (err: any) {
+        showToast(err?.message || '폴더를 이동할 수 없습니다.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleReorderPage = useCallback(
+    (sourceId: string, targetId: string, position: 'before' | 'after') => {
+      const target = pages.find((p) => p.id === targetId && !p.isTrashed);
+      const source = pages.find((p) => p.id === sourceId && !p.isTrashed);
+      if (!target || !source) return;
+      const newParentId = target.parentId ?? null;
+      const siblings = pages
+        .filter((p) => !p.isTrashed && (p.parentId ?? null) === newParentId && p.id !== sourceId)
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      const targetIdx = siblings.findIndex((p) => p.id === targetId);
+      const insertAt = position === 'after' ? targetIdx + 1 : Math.max(0, targetIdx);
+      siblings.splice(insertAt, 0, source);
+      siblings.forEach((p, idx) => {
+        if (p.id === sourceId) {
+          updatePageById(p.id, { parentId: newParentId, order: idx });
+        } else if ((p.order ?? 0) !== idx) {
+          updatePageById(p.id, { order: idx });
+        }
+      });
+    },
+    [pages, updatePageById]
+  );
+
   const handleDeleteFolder = useCallback(
     async (relativePath: string) => {
       try {
@@ -1158,6 +1199,7 @@ export const App: React.FC = () => {
           onCheckUpdate={handleCheckUpdate}
           onCreateFolder={handleCreateFolder}
           onRenameFolder={handleRenameFolder}
+          onMoveFolder={handleMoveFolder}
           onDeleteFolder={handleDeleteFolder}
           onOpenFolderInExplorer={(rel) => storage.openFolderInExplorer(rel)}
           onMovePageToFolder={(pageId, folderPath) => {
@@ -1179,6 +1221,7 @@ export const App: React.FC = () => {
           onReparentPage={(pageId, newParentId) =>
             updatePageById(pageId, { parentId: newParentId })
           }
+          onReorderPage={handleReorderPage}
           onBulkMoveToFolder={handleBulkMoveToFolder}
           onBulkAddTag={handleBulkAddTag}
           onBulkFavorite={handleBulkFavorite}

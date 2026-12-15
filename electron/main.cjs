@@ -1868,6 +1868,35 @@ ipcMain.handle('vault:renameFolder', (_e, { oldPath, newName }) => {
   return { folders: listAllFolders(), pages: listAllPages() };
 });
 
+ipcMain.handle('vault:moveFolder', (_e, { sourcePath, targetParentPath }) => {
+  const cleanSrc = normalizeRelativeFolder(sourcePath);
+  const cleanTargetParent = normalizeRelativeFolder(targetParentPath || '');
+  if (!cleanSrc) throw new Error('이동할 폴더 경로가 올바르지 않습니다.');
+  if (
+    cleanTargetParent === cleanSrc ||
+    cleanTargetParent.startsWith(`${cleanSrc}/`)
+  ) {
+    throw new Error('폴더를 자기 자신이나 하위 폴더 안으로 이동할 수 없습니다.');
+  }
+  const srcFull = resolveExistingVaultSubpath(sourcePath);
+  if (!srcFull || !fs.existsSync(srcFull)) throw new Error('이동할 폴더를 찾을 수 없습니다.');
+  const folderBase = path.basename(srcFull);
+  const destParentFull = cleanTargetParent
+    ? resolveExistingVaultSubpath(cleanTargetParent) || path.join(config.vaultPath, cleanTargetParent)
+    : config.vaultPath;
+  fs.mkdirSync(destParentFull, { recursive: true });
+  const destFull = path.join(destParentFull, folderBase);
+  if (path.resolve(srcFull).normalize('NFC') === path.resolve(destFull).normalize('NFC')) {
+    return { folders: listAllFolders(), pages: listAllPages() };
+  }
+  if (fs.existsSync(destFull)) {
+    throw new Error('대상 위치에 같은 이름의 폴더가 이미 존재합니다.');
+  }
+  lastSelfWriteAt = Date.now();
+  fs.renameSync(srcFull, destFull);
+  return { folders: listAllFolders(), pages: listAllPages() };
+});
+
 ipcMain.handle('vault:deleteFolder', (_e, relativePath) => {
   const fullPath = resolveExistingVaultSubpath(relativePath);
   if (!fullPath || !fs.existsSync(fullPath)) {

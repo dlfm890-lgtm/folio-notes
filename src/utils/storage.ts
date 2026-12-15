@@ -309,6 +309,13 @@ export const storage = {
     return { folders: await storage.listFolders(), pages: await storage.listPages() };
   },
 
+  async moveFolder(sourcePath: string, targetParentPath: string) {
+    if (window.folio?.moveFolder) {
+      return window.folio.moveFolder({ sourcePath, targetParentPath });
+    }
+    return { folders: await storage.listFolders(), pages: await storage.listPages() };
+  },
+
   async deleteFolder(relativePath: string) {
     if (window.folio) {
       return window.folio.deleteFolder(relativePath);

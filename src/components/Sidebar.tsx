@@ -62,6 +62,7 @@ interface SidebarProps {
   onCheckUpdate: () => void;
   onCreateFolder: (relativePath: string) => void;
   onRenameFolder: (oldPath: string, newName: string) => void;
+  onMoveFolder: (sourcePath: string, targetParentPath: string) => void;
   onDeleteFolder: (relativePath: string) => void;
   onOpenFolderInExplorer: (relativePath: string) => void;
   onMovePageToFolder: (pageId: string, folderPath: string) => void;
@@ -74,6 +75,7 @@ interface SidebarProps {
   onRestorePage: (page: PageDoc) => void;
   onDeleteForever: (pageId: string) => void;
   onReparentPage: (pageId: string, newParentId: string | null) => void;
+  onReorderPage: (sourceId: string, targetId: string, position: 'before' | 'after') => void;
   onBulkMoveToFolder: (pageIds: string[], folderPath: string) => void;
   onBulkAddTag: (pageIds: string[], tag: string) => void;
   onBulkFavorite: (pageIds: string[]) => void;
@@ -107,6 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCheckUpdate,
   onCreateFolder,
   onRenameFolder,
+  onMoveFolder,
   onDeleteFolder,
   onOpenFolderInExplorer,
   onMovePageToFolder,
@@ -119,6 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRestorePage,
   onDeleteForever,
   onReparentPage,
+  onReorderPage,
   onBulkMoveToFolder,
   onBulkAddTag,
   onBulkFavorite,
@@ -160,6 +164,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [renamingFolderPath, setRenamingFolderPath] = useState<string | null>(null);
   const [renameFolderText, setRenameFolderText] = useState('');
   const [dragOverFolderPath, setDragOverFolderPath] = useState<string | null>(null);
+  const [folderDropPos, setFolderDropPos] = useState<'before' | 'inside' | 'after'>('inside');
+  const [pageDropPos, setPageDropPos] = useState<'before' | 'inside' | 'after'>('inside');
+  const [dragOverPageRoot, setDragOverPageRoot] = useState(false);
+  const [dragOverFolderRoot, setDragOverFolderRoot] = useState(false);
   const [draggedFolderPath, setDraggedFolderPath] = useState<string | null>(null);
   const [folderOrderMap, setFolderOrderMap] = useState<Record<string, string[]>>(() => {
     try {
@@ -312,18 +320,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
     saveFolderOrderMap({ ...folderOrderMap, [parentKey]: next });
   };
 
-  const reorderFolderByDrop = (sourcePath: string, targetPath: string) => {
+  const reorderFolderByDrop = (
+    sourcePath: string,
+    targetPath: string,
+    position: 'before' | 'inside' | 'after'
+  ) => {
     if (!sourcePath || !targetPath || sourcePath === targetPath) return;
+    if (targetPath.startsWith(`${sourcePath}/`)) return;
+
+    if (position === 'inside') {
+      // Move OS folder inside targetPath
+      onMoveFolder(sourcePath, targetPath);
+      setExpandedFolders((prev) => ({ ...prev, [targetPath]: true }));
+      return;
+    }
+
     const srcParent = getParentFolderKey(sourcePath);
     const tgtParent = getParentFolderKey(targetPath);
-    if (srcParent !== tgtParent) return;
+
+    if (srcParent !== tgtParent) {
+      // Move OS folder to the same parent as targetPath!
+      onMoveFolder(sourcePath, tgtParent === '__root__' ? '' : tgtParent);
+      return;
+    }
+
     const siblings = getSortedSiblingPaths(srcParent);
     const fromIdx = siblings.indexOf(sourcePath);
     const toIdx = siblings.indexOf(targetPath);
     if (fromIdx === -1 || toIdx === -1) return;
     const next = [...siblings];
     const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
+    const adjustedTargetIdx = next.indexOf(targetPath);
+    const insertAt = position === 'after' ? adjustedTargetIdx + 1 : adjustedTargetIdx;
+    next.splice(insertAt, 0, moved);
     saveFolderOrderMap({ ...folderOrderMap, [srcParent]: next });
   };
 
@@ -366,9 +395,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
               setDragOverFolderPath(null);
             }}
             onDragOver={(e) => {
-              if (draggedId || (draggedFolderPath && draggedFolderPath !== node.fullPath && getParentFolderKey(draggedFolderPath) === getParentFolderKey(node.fullPath))) {
+              if (draggedId) {
                 e.preventDefault();
                 setDragOverFolderPath(node.fullPath);
+                setFolderDropPos('inside');
+                return;
+              }
+              if (
+                draggedFolderPath &&
+                draggedFolderPath !== node.fullPath &&
+                !node.fullPath.startsWith(`${draggedFolderPath}/`)
+              ) {
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+                const pos: 'before' | 'inside' | 'after' =
+                  relY < 0.28 ? 'before' : relY > 0.72 ? 'after' : 'inside';
+                setDragOverFolderPath(node.fullPath);
+                setFolderDropPos(pos);
               }
             }}
             onDragLeave={() => {
@@ -378,7 +422,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               if (draggedFolderPath && draggedFolderPath !== node.fullPath) {
                 e.preventDefault();
                 e.stopPropagation();
-                reorderFolderByDrop(draggedFolderPath, node.fullPath);
+                reorderFolderByDrop(draggedFolderPath, node.fullPath, folderDropPos);
                 setDraggedFolderPath(null);
                 setDragOverFolderPath(null);
                 return;
@@ -396,7 +440,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }
             style={{ paddingLeft: `${6 + depth * 14}px` }}
             className={`group relative flex items-center justify-between gap-1 pr-1.5 py-1 rounded-md cursor-pointer text-[13px] transition-colors ${
-              isDragTarget
+              isDragTarget && folderDropPos === 'before'
+                ? 'border-t-2 border-blue-500 bg-blue-500/5'
+                : isDragTarget && folderDropPos === 'after'
+                ? 'border-b-2 border-blue-500 bg-blue-500/5'
+                : isDragTarget
                 ? 'ring-2 ring-blue-500/70 bg-blue-500/10'
                 : 'hover:bg-[var(--bg-hover)]'
             }`}
@@ -605,7 +653,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onDragOver={(e) => {
               e.preventDefault();
               if (draggedId && draggedId !== page.id && !isDescendant(page.id, draggedId)) {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+                const pos: 'before' | 'inside' | 'after' =
+                  relY < 0.28 ? 'before' : relY > 0.72 ? 'after' : 'inside';
                 setDragOverId(page.id);
+                setPageDropPos(pos);
               }
             }}
             onDragLeave={() => {
@@ -615,8 +668,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               e.preventDefault();
               const sourceId = draggedId || e.dataTransfer.getData('text/plain');
               if (sourceId && sourceId !== page.id && !isDescendant(page.id, sourceId)) {
-                onReparentPage(sourceId, page.id);
-                setExpanded((prev) => ({ ...prev, [page.id]: true }));
+                if (pageDropPos === 'inside') {
+                  onReparentPage(sourceId, page.id);
+                  setExpanded((prev) => ({ ...prev, [page.id]: true }));
+                } else {
+                  onReorderPage(sourceId, page.id, pageDropPos);
+                }
               }
               setDraggedId(null);
               setDragOverId(null);
@@ -658,7 +715,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : isActive
                 ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
                 : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-hover)]'
-            } ${isDragTarget ? 'ring-2 ring-blue-500/70 bg-blue-500/10' : ''}`}
+            } ${
+              isDragTarget && pageDropPos === 'before'
+                ? 'border-t-2 border-blue-500'
+                : isDragTarget && pageDropPos === 'after'
+                ? 'border-b-2 border-blue-500'
+                : isDragTarget
+                ? 'ring-2 ring-blue-500/70 bg-blue-500/10'
+                : ''
+            }`}
           >
             {(multiSelectMode || selectedPageIds.size > 0) && (
               <span
@@ -1036,9 +1101,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Personal Pages Tree */}
         <div>
-          <div className="flex items-center justify-between px-3.5 pb-1">
+          <div
+            onDragOver={(e) => {
+              if (draggedId) {
+                e.preventDefault();
+                setDragOverPageRoot(true);
+              }
+            }}
+            onDragLeave={() => setDragOverPageRoot(false)}
+            onDrop={(e) => {
+              if (draggedId) {
+                e.preventDefault();
+                onReparentPage(draggedId, null);
+                onMovePageToFolder(draggedId, '');
+                setDraggedId(null);
+                setDragOverPageRoot(false);
+              }
+            }}
+            className={`flex items-center justify-between px-3.5 py-1 mx-1 rounded-md transition-colors ${
+              dragOverPageRoot ? 'ring-2 ring-blue-500 bg-blue-500/10' : ''
+            }`}
+          >
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              개인 페이지
+              {dragOverPageRoot ? '⬆️ 여기에 놓아 최상위로 꺼내기' : '개인 페이지'}
             </span>
             <div className="flex items-center gap-0.5">
               <button
@@ -1076,12 +1161,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="space-y-0.5">{renderTree('__root__', 0)}</div>
         </div>
 
-        {/* Real OS Subfolders (Nested infinite-depth tree — Obsidian / LLM-wiki compatible) */}
+        {/* Real OS Subfolders (Nested infinite-depth tree) */}
         <div className="px-2">
-          <div className="flex items-center justify-between px-1.5 pb-1">
+          <div
+            onDragOver={(e) => {
+              if (draggedFolderPath || draggedId) {
+                e.preventDefault();
+                setDragOverFolderRoot(true);
+              }
+            }}
+            onDragLeave={() => setDragOverFolderRoot(false)}
+            onDrop={(e) => {
+              if (draggedFolderPath) {
+                e.preventDefault();
+                onMoveFolder(draggedFolderPath, '');
+                setDraggedFolderPath(null);
+                setDragOverFolderRoot(false);
+                return;
+              }
+              if (draggedId) {
+                e.preventDefault();
+                onMovePageToFolder(draggedId, '');
+                setDraggedId(null);
+                setDragOverFolderRoot(false);
+              }
+            }}
+            className={`flex items-center justify-between px-1.5 py-1 rounded-md transition-colors ${
+              dragOverFolderRoot ? 'ring-2 ring-blue-500 bg-blue-500/10' : ''
+            }`}
+          >
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
               <Folder size={11} />
-              폴더 (계층 디렉토리)
+              {dragOverFolderRoot ? '⬆️ 여기에 놓아 최상위 폴더로 꺼내기' : '폴더 (계층 디렉토리)'}
             </span>
             <button
               type="button"
@@ -1640,6 +1751,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Database size={13} />
               새 데이터베이스
             </button>
+            {folderMenuState.path.includes('/') && (
+              <button
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)] text-blue-600 dark:text-blue-400"
+                onClick={() => {
+                  const parentDir = folderMenuState.path.slice(0, folderMenuState.path.lastIndexOf('/'));
+                  const grandParent = parentDir.includes('/')
+                    ? parentDir.slice(0, parentDir.lastIndexOf('/'))
+                    : '';
+                  onMoveFolder(folderMenuState.path, grandParent);
+                  setFolderMenuState(null);
+                }}
+              >
+                <FolderInput size={13} />
+                상위 폴더로 꺼내기
+              </button>
+            )}
             <button
               className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
               onClick={() => {
