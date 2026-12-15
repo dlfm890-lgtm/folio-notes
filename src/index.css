@@ -222,55 +222,147 @@ body,
   animation: folioPulseLine 2.2s linear infinite;
 }
 
-/* Instant rich hover tooltips for icons & controls */
-[data-tip] {
-  position: relative;
+/* Instant rich tooltips are rendered via viewport-clamped <GlobalTooltip /> portal */
+/* ===== Apple-Grade Fluid Motion & Micro-Interaction System ===== */
+:root {
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-apple: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-bounce: cubic-bezier(0.34, 1.45, 0.64, 1);
 }
 
-[data-tip]::after {
-  content: attr(data-tip);
-  position: absolute;
-  left: 50%;
-  top: calc(100% + 7px);
-  transform: translateX(-50%) translateY(-2px);
-  padding: 5px 9px;
-  border-radius: 7px;
-  background: rgba(20, 20, 24, 0.94);
-  color: #f8fafc;
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.35;
-  white-space: nowrap;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.14s ease, transform 0.14s ease;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
-  z-index: 9999;
+@keyframes folioFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
-[data-tip]:hover::after {
+@keyframes folioPopIn {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes folioSlideInRight {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes folioToastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 16px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes folioTooltipIn {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.folio-tooltip-glass {
+  animation: folioTooltipIn 160ms var(--ease-spring) both;
+}
+
+.animate-folio-fade-up {
+  animation: folioFadeUp 300ms var(--ease-spring) both;
+}
+
+.animate-folio-pop {
+  animation: folioPopIn 220ms var(--ease-spring) both;
+}
+
+.animate-folio-slide-right {
+  animation: folioSlideInRight 280ms var(--ease-spring) both;
+}
+
+.animate-folio-toast {
+  animation: folioToastIn 260ms var(--ease-spring) both;
+}
+
+/* Smooth CSS Grid Accordion for Sidebar Sections */
+.folio-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+  transition: grid-template-rows 280ms var(--ease-spring), opacity 220ms var(--ease-apple);
 }
 
-[data-tip-pos='top']::after {
-  top: auto;
-  bottom: calc(100% + 7px);
-  transform: translateX(-50%) translateY(2px);
+.folio-collapse[data-collapsed='true'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
 }
 
-[data-tip-pos='top']:hover::after {
-  transform: translateX(-50%) translateY(0);
+.folio-collapse > div {
+  overflow: hidden;
+  min-height: 0;
 }
 
-[data-tip-align='right']::after {
-  left: auto;
-  right: 0;
-  transform: translateY(-2px);
+/* Smooth Sidebar Show/Hide Glide */
+.folio-sidebar-shell {
+  transition: width 280ms var(--ease-spring), opacity 220ms var(--ease-apple);
+  will-change: width, opacity;
 }
 
-[data-tip-align='right']:hover::after {
-  transform: translateY(0);
+/* Tactile Apple-style micro-interactions */
+button {
+  transition: background-color 180ms var(--ease-apple), color 180ms var(--ease-apple),
+    border-color 180ms var(--ease-apple), box-shadow 220ms var(--ease-apple),
+    transform 180ms var(--ease-spring), opacity 180ms var(--ease-apple);
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+/* Global Animation Kill-Switch (User toggle or OS Reduce Motion) */
+html[data-reduce-motion='true'] *,
+html[data-reduce-motion='true'] *::before,
+html[data-reduce-motion='true'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-folio-fade-up,
+  .animate-folio-pop,
+  .animate-folio-slide-right,
+  .animate-folio-toast,
+  .folio-tooltip-glass {
+    animation: none !important;
+  }
+  .folio-collapse,
+  .folio-sidebar-shell,
+  button {
+    transition: none !important;
+  }
 }
 
 /* Inline code styling inside rendered markdown preview */

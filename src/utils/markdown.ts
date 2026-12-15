@@ -198,16 +198,24 @@ export function markdownToBlocks(markdown: string): Block[] {
       continue;
     }
 
-    // 10. Standalone media ![caption](url) -> audio or image
+    // 10. Standalone media ![caption](url) -> audio, pdf, or image
     const imgMatch = line.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
       const mediaUrl = imgMatch[2];
       const isAudio = /\.(wav|mp3|m4a|ogg|webm)(\?.*)?$/i.test(mediaUrl) || mediaUrl.startsWith('data:audio/');
+      const isPdf = /\.pdf(\?.*)?$/i.test(mediaUrl);
       if (isAudio) {
         blocks.push(
           createBlock('audio', '', {
             audioTitle: imgMatch[1] || '음성 녹음',
             audioUrl: mediaUrl,
+          })
+        );
+      } else if (isPdf) {
+        blocks.push(
+          createBlock('pdf', '', {
+            pdfTitle: (imgMatch[1] || mediaUrl.split('/').pop() || 'PDF 문서').replace(/^📕\s*/, ''),
+            pdfUrl: mediaUrl,
           })
         );
       } else {
@@ -344,6 +352,11 @@ export function blocksToMarkdown(blocks: Block[]): string {
       case 'audio':
         if (b.audioUrl) {
           out.push(`![${b.audioTitle || '음성 녹음'}](${b.audioUrl})`);
+        }
+        break;
+      case 'pdf':
+        if (b.pdfUrl) {
+          out.push(`![📕 ${b.pdfTitle || 'PDF 문서'}](${b.pdfUrl})`);
         }
         break;
       case 'paragraph':

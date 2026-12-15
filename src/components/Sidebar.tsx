@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronRight,
   ChevronDown,
@@ -84,6 +85,7 @@ interface SidebarProps {
   onBulkFavorite: (pageIds: string[]) => void;
   onBulkTrash: (pageIds: string[]) => void;
   onOpenSearch: () => void;
+  onOpenTagExplorer: (initialTag?: string | null) => void;
   onImportMarkdown: () => void;
   onExportMarkdown: (page: PageDoc) => void;
   onChooseVault: () => void;
@@ -135,6 +137,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onBulkFavorite,
   onBulkTrash,
   onOpenSearch,
+  onOpenTagExplorer,
   onImportMarkdown,
   onExportMarkdown,
   onChooseVault,
@@ -161,6 +164,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [showAllTags, setShowAllTags] = useState(false);
+  const [tagFilter, setTagFilter] = useState('');
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem('folio_sidebar_sections_v1');
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+  const toggleSection = (key: string) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem('folio_sidebar_sections_v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
   const [addingFolderParent, setAddingFolderParent] = useState<string | null>(null); // '' = root, 'a/b' = subfolder
   const [newFolderName, setNewFolderName] = useState('');
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
@@ -206,11 +232,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return map;
   }, [activePages]);
 
-  // Children grouped by parentId (hide database row items inside sidebar tree unless database is expanded)
+  const rootDatabases = useMemo(
+    () =>
+      activePages
+        .filter((p) => p.type === 'database' && !p.parentId && !p.folder)
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+    [activePages]
+  );
+
+  // Children grouped by parentId (root databases live in their own Databases section)
   const childrenMap = useMemo(() => {
     const map = new Map<string, PageDoc[]>();
     for (const p of activePages) {
       const parentExists = p.parentId && pageMap.has(p.parentId);
+      if (!parentExists && !p.folder && p.type === 'database') continue;
       const key = parentExists ? p.parentId! : '__root__';
       const arr = map.get(key) || [];
       arr.push(p);
@@ -587,6 +622,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   draggable
                   onDragStart={(e) => {
                     setDraggedId(fp.id);
+                    e.dataTransfer.setData('application/x-folio-page-id', fp.id);
                     e.dataTransfer.setData('text/plain', fp.id);
                     e.dataTransfer.effectAllowed = 'move';
                   }}
@@ -652,6 +688,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             draggable
             onDragStart={(e) => {
               setDraggedId(page.id);
+              e.dataTransfer.setData('application/x-folio-page-id', page.id);
               e.dataTransfer.setData('text/plain', page.id);
               e.dataTransfer.effectAllowed = 'move';
             }}
@@ -980,109 +1017,141 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Quick Actions */}
-      <div className="px-2 pb-2 space-y-0.5">
-        <button
-          type="button"
-          onClick={onOpenHome}
-          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] transition-colors ${
-            homeActive
-              ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
-              : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <span className="flex items-center gap-2">
-            <Home size={14} className="text-blue-500" />
-            홈 대시보드
-          </span>
-        </button>
+      {/* Minimal 2-Row Quick Actions (Bear / Craft / Linear style) */}
+      <div className="px-2.5 pb-2.5 space-y-1.5 relative">
+        {/* Row 1: Primary "+ 새 노트" Split CTA + Search Button */}
+        <div className="flex items-center gap-1.5">
+          <div className="flex-1 flex items-center rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-sm overflow-hidden">
+            <button
+              type="button"
+              onClick={() => onOpenNewNote()}
+              className="flex-1 flex items-center justify-center gap-1.5 py-1.5 pl-2.5 pr-1.5 text-[12.5px] font-medium hover:bg-white/10"
+              data-tip={`분류·태그별 새 노트 (${fmtShortcut('Cmd+Shift+N')})`}
+              data-tip-align="left"
+            >
+              <Plus size={14} />
+              <span>새 노트</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateMenuOpen((v) => !v)}
+              className="px-1.5 py-1.5 border-l border-white/20 hover:bg-white/15"
+              data-tip="빠른 메모 · DB · 문서 가져오기"
+            >
+              <ChevronDown
+                size={13}
+                className={`transition-transform duration-200 ${createMenuOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </div>
 
-        <button
-          type="button"
-          onClick={onOpenSearch}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          <span className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenSearch}
+            className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)]/80 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
+            data-tip={`빠른 검색 (${fmtShortcut('Cmd+K')})`}
+            data-tip-align="right"
+          >
             <Search size={14} />
-            빠른 검색
-          </span>
-          <kbd className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] font-mono">
-            {fmtShortcut('⌘K')}
-          </kbd>
-        </button>
+          </button>
+        </div>
 
-        <button
-          type="button"
-          onClick={onOpenDailyNote}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <CalendarDays size={14} className="text-amber-500" />
-            오늘의 노트
-          </span>
-          <kbd className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] font-mono">
-            {fmtShortcut('⌘⇧T')}
-          </kbd>
-        </button>
+        {/* Create Dropdown Popover */}
+        {createMenuOpen && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setCreateMenuOpen(false)} />
+            <div className="animate-folio-pop absolute left-2.5 right-2.5 top-10 z-50 p-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl space-y-0.5 text-[12.5px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateMenuOpen(false);
+                  onCreatePage(null, 'page');
+                }}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-left"
+              >
+                <span className="flex items-center gap-2">
+                  <FileText size={13} className="text-[var(--text-muted)]" />
+                  빈 페이지 바로 만들기
+                </span>
+                <kbd className="text-[10px] text-[var(--text-muted)] font-mono">{fmtShortcut('⌘N')}</kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateMenuOpen(false);
+                  onOpenQuickCapture();
+                }}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-left"
+              >
+                <span className="flex items-center gap-2">
+                  <Zap size={13} className="text-amber-500" />
+                  빠른 메모 캡처
+                </span>
+                <kbd className="text-[10px] text-[var(--text-muted)] font-mono">{fmtShortcut('⌥⇧N')}</kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateMenuOpen(false);
+                  onCreatePage(null, 'database');
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-left"
+              >
+                <Database size={13} className="text-violet-500" />
+                새 데이터베이스 (표/칸반/캘린더)
+              </button>
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateMenuOpen(false);
+                  onImportMarkdown();
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-left"
+              >
+                <Upload size={13} className="text-indigo-500" />
+                문서 가져오기 (.hwpx · .docx · .pdf)
+              </button>
+            </div>
+          </>
+        )}
 
-        <button
-          type="button"
-          onClick={onOpenQuickCapture}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <Zap size={14} className="text-blue-500" />
-            빠른 메모
-          </span>
-          <kbd className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] font-mono">
-            {fmtShortcut('⌥⇧N')}
-          </kbd>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onOpenNewNote()}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <Plus size={14} />
-            분류별 새 노트 만들기
-          </span>
-          <kbd className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/15 font-mono">
-            {fmtShortcut('⌘⇧N')}
-          </kbd>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onCreatePage(null, 'database')}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          <Database size={14} />
-          새 데이터베이스 (표/칸반/캘린더)
-        </button>
-
-        <button
-          type="button"
-          onClick={onImportMarkdown}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-          title="한글(.hwpx), 워드(.docx), PDF 논문(.pdf), 마크다운(.md) 파일을 불러와 노트로 변환합니다"
-        >
-          <Upload size={14} className="text-indigo-500" />
-          문서 가져오기 (.hwpx·.docx·.pdf)
-        </button>
-
-        <button
-          type="button"
-          onClick={onPullCloud}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-          title="연결된 클라우드(Google Drive · iCloud · OneDrive · GitHub)에서 최신 노트를 불러옵니다"
-        >
-          <span className="flex items-center gap-2">
-            <Download size={14} className="text-emerald-500" />
-            클라우드 불러오기
-          </span>
-        </button>
+        {/* Row 2: Clean 3-Pill Quick Bar (Home / Today / Cloud Pull) */}
+        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[var(--bg-active)]/45 text-[11.5px]">
+          <button
+            type="button"
+            onClick={onOpenHome}
+            className={`flex items-center justify-center gap-1 py-1 rounded-md transition-all ${
+              homeActive
+                ? 'bg-[var(--bg-primary)] text-[var(--text-primary)] font-semibold shadow-sm'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            }`}
+            data-tip="홈 대시보드 · 오늘의 일정"
+            data-tip-align="left"
+          >
+            <Home size={12} className="text-blue-500" />
+            <span>홈</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenDailyNote}
+            className="flex items-center justify-center gap-1 py-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-primary)]/70 transition-all"
+            data-tip={`오늘의 데일리 노트 (${fmtShortcut('Cmd+Shift+T')})`}
+          >
+            <CalendarDays size={12} className="text-amber-500" />
+            <span>오늘</span>
+          </button>
+          <button
+            type="button"
+            onClick={onPullCloud}
+            className="flex items-center justify-center gap-1 py-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-primary)]/70 transition-all"
+            data-tip="클라우드에서 최신 노트 불러오기"
+            data-tip-align="right"
+          >
+            <Download size={12} className="text-emerald-500" />
+            <span>동기화</span>
+          </button>
+        </div>
       </div>
 
       {/* Scrollable Tree */}
@@ -1097,44 +1166,125 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }
         }}
       >
-        {/* Favorites */}
+        {/* Favorites (Collapsible with smooth accordion) */}
         {favorites.length > 0 && (
           <div>
-            <div className="px-3.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              즐겨찾기
-            </div>
-            <div className="space-y-0.5">
-              {favorites.map((fav) => (
-                <div
-                  key={`fav-${fav.id}`}
-                  onClick={() => onSelectPage(fav.id)}
-                  className={`flex items-center gap-2 px-3 py-[5px] mx-1.5 rounded-md cursor-pointer text-[13.5px] transition-colors ${
-                    activePageId === fav.id
-                      ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                      : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  <span className="text-[14px] shrink-0">
-                    {fav.icon || (fav.type === 'database' ? '🗂️' : '📄')}
-                  </span>
-                  <span className="truncate flex-1">{fav.title || '제목 없음'}</span>
-                </div>
-              ))}
+            <button
+              type="button"
+              onClick={() => toggleSection('favorites')}
+              className="w-full flex items-center gap-1 px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <ChevronDown
+                size={11}
+                className={`transition-transform duration-200 ${collapsedSections.favorites ? '-rotate-90' : ''}`}
+              />
+              <span>즐겨찾기</span>
+            </button>
+            <div className="folio-collapse" data-collapsed={Boolean(collapsedSections.favorites)}>
+              <div className="space-y-0.5">
+                {favorites.map((fav) => (
+                  <div
+                    key={`fav-${fav.id}`}
+                    onClick={() => onSelectPage(fav.id)}
+                    className={`flex items-center gap-2 px-3 py-[5px] mx-1.5 rounded-md cursor-pointer text-[13.5px] transition-colors ${
+                      activePageId === fav.id
+                        ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                        : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <span className="text-[14px] shrink-0">
+                      {fav.icon || (fav.type === 'database' ? '🗂️' : '📄')}
+                    </span>
+                    <span className="truncate flex-1">{fav.title || '제목 없음'}</span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         )}
 
-        {/* Personal Pages Tree */}
+        {/* Dedicated Databases Section (Collapsible) */}
+        {rootDatabases.length > 0 && (
+          <div>
+            <div className="flex items-center justify-between px-3 pb-1">
+              <button
+                type="button"
+                onClick={() => toggleSection('databases')}
+                className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <ChevronDown
+                  size={11}
+                  className={`transition-transform duration-200 ${collapsedSections.databases ? '-rotate-90' : ''}`}
+                />
+                <span>데이터베이스 ({rootDatabases.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onCreatePage(null, 'database')}
+                className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                data-tip="새 데이터베이스 추가"
+                data-tip-align="right"
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+            <div className="folio-collapse" data-collapsed={Boolean(collapsedSections.databases)}>
+              <div className="space-y-0.5">
+                {rootDatabases.map((db) => {
+                  const count = (childrenMap.get(db.id) || []).length;
+                  return (
+                    <div
+                      key={`db-${db.id}`}
+                      onClick={() => onSelectPage(db.id)}
+                      className={`group flex items-center gap-2 px-3 py-[5px] mx-1.5 rounded-md cursor-pointer text-[13.5px] transition-colors ${
+                        activePageId === db.id
+                          ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                          : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-hover)]'
+                      }`}
+                    >
+                      <span className="text-[14px] shrink-0">{db.icon || '🗂️'}</span>
+                      <span className="truncate flex-1">{db.title || '새 데이터베이스'}</span>
+                      <span className="text-[10.5px] text-[var(--text-muted)] group-hover:hidden shrink-0">
+                        {count}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTrashPage(db);
+                        }}
+                        className="hidden group-hover:flex p-0.5 rounded hover:bg-rose-500/15 text-[var(--text-muted)] hover:text-rose-500 shrink-0"
+                        data-tip="휴지통으로 이동"
+                        data-tip-align="right"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Unified Workspace Tree: Folders + Personal Pages in ONE clean Obsidian/Finder-style tree */}
         <div>
           <div
             onDragOver={(e) => {
-              if (draggedId) {
+              if (draggedFolderPath || draggedId) {
                 e.preventDefault();
                 setDragOverPageRoot(true);
               }
             }}
             onDragLeave={() => setDragOverPageRoot(false)}
             onDrop={(e) => {
+              if (draggedFolderPath) {
+                e.preventDefault();
+                onMoveFolder(draggedFolderPath, '');
+                setDraggedFolderPath(null);
+                setDragOverPageRoot(false);
+                return;
+              }
               if (draggedId) {
                 e.preventDefault();
                 onReparentPage(draggedId, null);
@@ -1143,13 +1293,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setDragOverPageRoot(false);
               }
             }}
-            className={`flex items-center justify-between px-3.5 py-1 mx-1 rounded-md transition-colors ${
+            className={`flex items-center justify-between px-3 py-1 mx-1 rounded-md transition-colors ${
               dragOverPageRoot ? 'ring-2 ring-blue-500 bg-blue-500/10' : ''
             }`}
           >
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              {dragOverPageRoot ? '⬆️ 여기에 놓아 최상위로 꺼내기' : '개인 페이지'}
-            </span>
+            <button
+              type="button"
+              onClick={() => toggleSection('notes')}
+              className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <ChevronDown
+                size={11}
+                className={`transition-transform duration-200 ${collapsedSections.notes ? '-rotate-90' : ''}`}
+              />
+              <span>{dragOverPageRoot ? '⬆️ 여기에 놓아 최상위로 꺼내기' : '내 노트'}</span>
+            </button>
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
@@ -1168,149 +1326,113 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     ? 'bg-blue-600 text-white font-medium'
                     : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                 }`}
-                title="다중 선택 모드 (또는 Cmd/Ctrl+클릭, Shift+클릭)"
+                data-tip="다중 선택 모드 (이동·태그·일괄 삭제)"
               >
                 <CheckSquare size={11} />
                 {selectedPageIds.size > 0 ? `${selectedPageIds.size}선택` : '선택'}
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  if (collapsedSections.notes) toggleSection('notes');
+                  setNewFolderName('');
+                  setAddingFolderParent(addingFolderParent === '' ? null : '');
+                }}
+                className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                data-tip="새 폴더 만들기"
+              >
+                <FolderPlus size={13} />
+              </button>
+              <button
+                type="button"
                 onClick={() => onCreatePage(null, 'page')}
                 className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                title="최상위 페이지 추가"
+                data-tip="최상위 페이지 추가"
               >
                 <Plus size={13} />
               </button>
             </div>
           </div>
-          <div className="space-y-0.5">{renderTree('__root__', 0)}</div>
-        </div>
 
-        {/* Real OS Subfolders (Nested infinite-depth tree) */}
-        <div className="px-2">
-          <div
-            onDragOver={(e) => {
-              if (draggedFolderPath || draggedId) {
-                e.preventDefault();
-                setDragOverFolderRoot(true);
-              }
-            }}
-            onDragLeave={() => setDragOverFolderRoot(false)}
-            onDrop={(e) => {
-              if (draggedFolderPath) {
-                e.preventDefault();
-                onMoveFolder(draggedFolderPath, '');
-                setDraggedFolderPath(null);
-                setDragOverFolderRoot(false);
-                return;
-              }
-              if (draggedId) {
-                e.preventDefault();
-                onMovePageToFolder(draggedId, '');
-                setDraggedId(null);
-                setDragOverFolderRoot(false);
-              }
-            }}
-            className={`flex items-center justify-between px-1.5 py-1 rounded-md transition-colors ${
-              dragOverFolderRoot ? 'ring-2 ring-blue-500 bg-blue-500/10' : ''
-            }`}
-          >
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
-              <Folder size={11} />
-              {dragOverFolderRoot ? '⬆️ 여기에 놓아 최상위 폴더로 꺼내기' : '폴더 (계층 디렉토리)'}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setNewFolderName('');
-                setAddingFolderParent(addingFolderParent === '' ? null : '');
-              }}
-              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              title="최상위 폴더 생성 (하위 폴더는 각 폴더 위 📁+ 클릭)"
-            >
-              <FolderPlus size={13} />
-            </button>
+          <div className="folio-collapse" data-collapsed={Boolean(collapsedSections.notes)}>
+            <div className="space-y-0.5">
+              {addingFolderParent === '' && (
+                <div className="px-3 pb-1.5 flex items-center gap-1">
+                  <Folder size={12} className="text-amber-500 shrink-0" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        submitNewFolder('');
+                      } else if (e.key === 'Escape') {
+                        setAddingFolderParent(null);
+                      }
+                    }}
+                    onBlur={() => submitNewFolder('')}
+                    placeholder="폴더명 (예: 설교 보관함)"
+                    className="flex-1 min-w-0 px-2 py-1 rounded bg-[var(--bg-primary)] border border-blue-500 text-[12px] outline-none"
+                  />
+                </div>
+              )}
+              {folderTree.length > 0 && (
+                <div className="px-2 space-y-0.5">{renderFolderTree(folderTree, 0)}</div>
+              )}
+              <div className="space-y-0.5">{renderTree('__root__', 0)}</div>
+            </div>
           </div>
-
-          {addingFolderParent === '' && (
-            <div className="px-1 pb-2 flex items-center gap-1">
-              <Folder size={12} className="text-amber-500 shrink-0" />
-              <input
-                type="text"
-                autoFocus
-                value={newFolderName}
-                onChange={(e) => setNewFolderName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                    submitNewFolder('');
-                  } else if (e.key === 'Escape') {
-                    setAddingFolderParent(null);
-                  }
-                }}
-                onBlur={() => submitNewFolder('')}
-                placeholder="폴더명 (예: 개발 업무)"
-                className="flex-1 min-w-0 px-2 py-1 rounded bg-[var(--bg-primary)] border border-blue-500 text-[12px] outline-none"
-              />
-            </div>
-          )}
-
-          {folderTree.length === 0 && addingFolderParent === null ? (
-            <div className="px-2 py-1 text-[11.5px] text-[var(--text-muted)]/75">
-              상단 폴더+ 버튼으로 중첩 폴더 생성
-            </div>
-          ) : (
-            <div className="space-y-0.5">{renderFolderTree(folderTree, 0)}</div>
-          )}
         </div>
 
-        {/* Tags Browser */}
+        {/* Compact Tags Section -> Opens 2-Column Tag Explorer Modal */}
         {sortedTags.length > 0 && (
           <div className="px-2">
-            <div className="px-1.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
-              <Hash size={11} />
-              태그
+            <div className="px-1.5 pb-1.5 flex items-center justify-between gap-1">
+              <button
+                type="button"
+                onClick={() => toggleSection('tags')}
+                className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <ChevronDown
+                  size={11}
+                  className={`transition-transform duration-200 ${collapsedSections.tags ? '-rotate-90' : ''}`}
+                />
+                <Hash size={11} />
+                <span>태그 ({sortedTags.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenTagExplorer(null)}
+                className="text-[10.5px] text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                data-tip="전체 태그 검색 · 다중 태그 필터 탐색기 열기"
+              >
+                탐색기 →
+              </button>
             </div>
-            <div className="flex flex-wrap gap-1 px-1">
-              {sortedTags.slice(0, 14).map(([tag, list]) => {
-                const active = selectedTag === tag;
-                return (
+            <div className="folio-collapse" data-collapsed={Boolean(collapsedSections.tags)}>
+              <div className="flex flex-wrap gap-1 px-1">
+                {sortedTags.slice(0, 8).map(([tag, list]) => (
                   <button
                     key={tag}
                     type="button"
-                    onClick={() => setSelectedTag(active ? null : tag)}
-                    className={`px-2 py-0.5 rounded-md text-[11.5px] transition-colors ${
-                      active
-                        ? 'bg-blue-600 text-white font-medium'
-                        : 'bg-[var(--bg-active)]/70 text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
+                    onClick={() => onOpenTagExplorer(tag)}
+                    className="px-2 py-0.5 rounded-md text-[11.5px] bg-[var(--bg-active)]/70 text-[var(--text-muted)] hover:bg-blue-500/15 hover:text-blue-600 dark:hover:text-blue-300 transition-colors"
                   >
                     #{tag} <span className="opacity-70">{list.length}</span>
                   </button>
-                );
-              })}
-            </div>
-            {selectedTag && tagMap.get(selectedTag) && (
-              <div className="mt-2 space-y-0.5 border-l-2 border-blue-500/40 pl-2 ml-1">
-                <button
-                  type="button"
-                  onClick={() => onOpenNewNote({ tag: selectedTag })}
-                  className="w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-[12px] text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 font-medium"
-                >
-                  <Plus size={12} />
-                  <span>#{selectedTag} 새 노트 추가</span>
-                </button>
-                {tagMap.get(selectedTag)!.map((p) => (
-                  <div
-                    key={`tag-${p.id}`}
-                    onClick={() => onSelectPage(p.id)}
-                    className="flex items-center gap-1.5 px-2 py-1 rounded-md cursor-pointer text-[12.5px] hover:bg-[var(--bg-hover)] truncate"
-                  >
-                    <span>{p.icon || '📄'}</span>
-                    <span className="truncate">{p.title || '제목 없음'}</span>
-                  </div>
                 ))}
+                {sortedTags.length > 8 && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTagExplorer(null)}
+                    className="px-2 py-0.5 rounded-md text-[11px] border border-dashed border-[var(--border-subtle)] text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 font-medium"
+                  >
+                    +{sortedTags.length - 8}개 전체 보기
+                  </button>
+                )}
               </div>
-            )}
+            </div>
           </div>
         )}
       </div>
@@ -1468,69 +1590,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* Footer: Guide, Cloud Sync, Trash, Vault Switch & Theme */}
-      <div className="p-2 border-t border-[var(--border-subtle)] space-y-0.5">
-        <button
-          type="button"
-          onClick={onOpenGuide}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <BookOpen size={14} className="text-blue-500" />
-            사용 가이드 & API 연동
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenAgentBridge}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <Bot size={14} className="text-violet-500" />
-            에이전트 · 캘린더 연동
-          </span>
-          <kbd className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 font-mono font-medium">
-            {fmtShortcut('⌘⇧A')}
-          </kbd>
-        </button>
-
-        <button
-          type="button"
-          onClick={onCheckUpdate}
-          disabled={checkingUpdate}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <ArrowUpCircle
-              size={14}
-              className={updateInfo?.hasUpdate ? 'text-emerald-500' : ''}
-            />
-            {checkingUpdate
-              ? '업데이트 확인 중...'
-              : updateInfo?.hasUpdate
-              ? `새 버전 v${updateInfo.latestVersion}`
-              : '업데이트 확인'}
-          </span>
-          <span
-            className={`text-[10.5px] px-1.5 py-0.5 rounded ${
-              updateInfo?.hasUpdate
-                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold'
-                : 'bg-[var(--bg-active)]'
-            }`}
+      {/* Minimal Bottom Utility Dock (5 rows -> 1 clean icon dock + compact zoom/theme bar) */}
+      <div className="px-2.5 py-2 border-t border-[var(--border-subtle)] space-y-1.5">
+        {/* Update pill (only shown when a newer version is available) */}
+        {updateInfo?.hasUpdate && (
+          <button
+            type="button"
+            onClick={onCheckUpdate}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11.5px] font-medium hover:bg-emerald-500/20"
           >
-            {updateInfo?.hasUpdate ? 'NEW' : `v${vaultInfo.appVersion || '1.2.2'}`}
-          </span>
-        </button>
+            <span className="flex items-center gap-1.5">
+              <ArrowUpCircle size={13} />
+              새 버전 v{updateInfo.latestVersion}
+            </span>
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500 text-white font-semibold">
+              NEW
+            </span>
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={onOpenCloudSync}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          <span className="flex items-center gap-2">
+        {/* 1-Row Utility Icon Dock */}
+        <div className="grid grid-cols-5 gap-1">
+          <button
+            type="button"
+            onClick={onOpenCloudSync}
+            className="relative flex items-center justify-center py-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            data-tip={`클라우드 동기화 (${
+              cloudStatus?.activeProvider === 'google'
+                ? 'Google Drive'
+                : cloudStatus?.activeProvider === 'icloud'
+                ? 'iCloud'
+                : cloudStatus?.activeProvider === 'onedrive'
+                ? 'OneDrive'
+                : '로컬'
+            })`}
+            data-tip-pos="top"
+            data-tip-align="left"
+          >
             <Cloud
-              size={14}
+              size={15}
               className={
                 cloudStatus?.activeProvider === 'google'
                   ? 'text-emerald-500'
@@ -1539,45 +1637,67 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : ''
               }
             />
-            클라우드 동기화
-          </span>
-          <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-active)]">
-            {cloudStatus?.activeProvider === 'google'
-              ? 'Google'
-              : cloudStatus?.activeProvider === 'icloud'
-              ? 'iCloud'
-              : cloudStatus?.activeProvider === 'onedrive'
-              ? 'OneDrive'
-              : '로컬'}
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setTrashOpen((v) => !v)}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          <span className="flex items-center gap-2">
-            <Trash2 size={14} />
-            휴지통
-          </span>
-          {trashedPages.length > 0 && (
-            <span className="text-[11px] px-1.5 py-0.2 rounded-full bg-[var(--bg-active)]">
-              {trashedPages.length}
-            </span>
-          )}
-        </button>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenAgentBridge}
+            className="flex items-center justify-center py-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            data-tip={`외부 AI · 캘린더 연동 (${fmtShortcut('Cmd+Shift+A')})`}
+            data-tip-pos="top"
+          >
+            <Bot size={15} className="text-violet-500" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenGuide}
+            className="flex items-center justify-center py-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            data-tip="사용 가이드 & API 연동"
+            data-tip-pos="top"
+          >
+            <BookOpen size={15} className="text-blue-500" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onCheckUpdate}
+            disabled={checkingUpdate}
+            className="flex items-center justify-center py-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            data-tip={`업데이트 확인 (현재 v${vaultInfo.appVersion || '1.7.0'})`}
+            data-tip-pos="top"
+          >
+            <ArrowUpCircle size={15} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTrashOpen((v) => !v)}
+            className="relative flex items-center justify-center py-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            data-tip={`휴지통 (${trashedPages.length}개)`}
+            data-tip-pos="top"
+            data-tip-align="right"
+          >
+            <Trash2 size={15} />
+            {trashedPages.length > 0 && (
+              <span className="absolute top-0.5 right-1.5 min-w-[14px] h-[14px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                {trashedPages.length}
+              </span>
+            )}
+          </button>
+        </div>
 
         <div className="flex items-center justify-between gap-1 pt-0.5">
           <div
             className="flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-primary)] overflow-hidden text-[11px]"
-            data-tip="화면 글자 크기 빠르게 조절"
+            data-tip="화면 배율 조절 (80%~140%)"
             data-tip-pos="top"
+            data-tip-align="left"
           >
             <button
               type="button"
               onClick={() => onChangeUiFontScale(Math.max(0.8, +(uiFontScale - 0.05).toFixed(2)))}
               className="px-1.5 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] font-semibold"
-              title="글자 작게"
             >
               A-
             </button>
@@ -1585,7 +1705,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => onChangeUiFontScale(1)}
               className="px-1.5 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] tabular-nums border-x border-[var(--border-subtle)]"
-              title="100%로 초기화"
             >
               {Math.round(uiFontScale * 100)}%
             </button>
@@ -1593,7 +1712,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => onChangeUiFontScale(Math.min(1.4, +(uiFontScale + 0.05).toFixed(2)))}
               className="px-1.5 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] font-semibold"
-              title="글자 크게"
             >
               A+
             </button>
@@ -1603,7 +1721,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onChooseVault}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            title={vaultInfo.vaultPath}
             data-tip="보관함 폴더 변경"
             data-tip-pos="top"
           >
@@ -1614,7 +1731,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={() => setThemeOpen((v) => !v)}
             className="flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-w-[100px]"
-            title="테마 변경"
             data-tip="색상 · 계절 · 날씨 테마 변경"
             data-tip-pos="top"
             data-tip-align="right"
@@ -1627,144 +1743,148 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Theme Picker Popover (Essentials / Seasons / Atmosphere) */}
-      {themeOpen && (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setThemeOpen(false)} />
-          <div className="absolute left-3 bottom-14 z-50 w-[308px] max-h-[480px] overflow-y-auto p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl space-y-3.5 text-[12.5px]">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold flex items-center gap-1.5">
-                <Palette size={14} className="text-blue-500" />
-                Appearance
-              </span>
-              <button
-                type="button"
-                onClick={() => setThemeOpen(false)}
-                className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
-              >
-                <X size={13} />
-              </button>
-            </div>
-
-            {(
-              [
-                { group: 'basic', title: 'Essentials · 기본' },
-                { group: 'season', title: 'Seasons · 계절' },
-                { group: 'weather', title: 'Atmosphere · 날씨' },
-              ] as const
-            ).map(({ group, title }) => (
-              <div key={group} className="space-y-1.5">
-                <div className="text-[10.5px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
-                  {title}
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {THEME_PRESETS.filter((t) => t.group === group).map((preset) => {
-                    const active = themeMode === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectTheme(preset.id);
-                          setThemeOpen(false);
-                        }}
-                        className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border text-left transition-all ${
-                          active
-                            ? 'border-blue-500 bg-blue-500/10'
-                            : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-[12px] font-semibold truncate leading-tight">
-                            {preset.label}
-                          </div>
-                          <div className="text-[10.5px] text-[var(--text-muted)] truncate mt-0.5">
-                            {preset.subtitle}
-                          </div>
-                        </div>
-                        <span className="flex items-center -space-x-1 shrink-0">
-                          {preset.swatches.map((hex, i) => (
-                            <span
-                              key={i}
-                              style={{ backgroundColor: hex }}
-                              className="w-3 h-3 rounded-full border border-black/15"
-                            />
-                          ))}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+      {/* Theme Picker Popover (Portaled to body so never clipped by Sidebar) */}
+      {themeOpen &&
+        createPortal(
+          <>
+            <div className="fixed inset-0 z-[9980]" onClick={() => setThemeOpen(false)} />
+            <div className="animate-folio-pop fixed left-3 bottom-14 z-[9990] w-[312px] max-h-[78vh] overflow-y-auto p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xl space-y-3.5 text-[12.5px]">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold flex items-center gap-1.5">
+                  <Palette size={14} className="text-blue-500" />
+                  Appearance
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setThemeOpen(false)}
+                  className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
+                >
+                  <X size={13} />
+                </button>
               </div>
-            ))}
-          </div>
-        </>
-      )}
 
-      {/* Trash Popover */}
-      {trashOpen && (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setTrashOpen(false)} />
-          <div className="absolute left-3 bottom-24 z-50 w-80 max-h-96 flex flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-3 py-2.5 border-b border-[var(--border-subtle)]">
-              <span className="text-[13px] font-semibold">휴지통 (.trash)</span>
-              <button
-                type="button"
-                onClick={() => setTrashOpen(false)}
-                className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <div className="p-2 border-b border-[var(--border-subtle)]">
-              <input
-                type="text"
-                value={trashQuery}
-                onChange={(e) => setTrashQuery(e.target.value)}
-                placeholder="삭제된 페이지 검색..."
-                className="w-full px-2.5 py-1.5 text-[12.5px] rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] outline-none focus:border-blue-500"
-              />
-            </div>
-            <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
-              {filteredTrash.length === 0 ? (
-                <div className="py-8 text-center text-[12.5px] text-[var(--text-muted)]">
-                  휴지통이 비어 있습니다.
-                </div>
-              ) : (
-                filteredTrash.map((p) => (
-                  <div
-                    key={p.id}
-                    className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[13px]"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span>{p.icon || '📄'}</span>
-                      <span className="truncate">{p.title || '제목 없음'}</span>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onRestorePage(p)}
-                        className="p-1 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-blue-500"
-                        title="복원"
-                      >
-                        <RotateCcw size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteForever(p.id)}
-                        className="p-1 rounded hover:bg-rose-500/15 text-[var(--text-muted)] hover:text-rose-500"
-                        title="영구 삭제"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
+              {(
+                [
+                  { group: 'basic', title: 'Essentials · 기본' },
+                  { group: 'season', title: 'Seasons · 계절' },
+                  { group: 'weather', title: 'Atmosphere · 날씨' },
+                ] as const
+              ).map(({ group, title }) => (
+                <div key={group} className="space-y-1.5">
+                  <div className="text-[10.5px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+                    {title}
                   </div>
-                ))
-              )}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {THEME_PRESETS.filter((t) => t.group === group).map((preset) => {
+                      const active = themeMode === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectTheme(preset.id);
+                            setThemeOpen(false);
+                          }}
+                          className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border text-left transition-all ${
+                            active
+                              ? 'border-blue-500 bg-blue-500/10'
+                              : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-semibold truncate leading-tight">
+                              {preset.label}
+                            </div>
+                            <div className="text-[10.5px] text-[var(--text-muted)] truncate mt-0.5">
+                              {preset.subtitle}
+                            </div>
+                          </div>
+                          <span className="flex items-center -space-x-1 shrink-0">
+                            {preset.swatches.map((hex, i) => (
+                              <span
+                                key={i}
+                                style={{ backgroundColor: hex }}
+                                className="w-3 h-3 rounded-full border border-black/15"
+                              />
+                            ))}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
-          </div>
-        </>
-      )}
+          </>,
+          document.body
+        )}
+
+      {/* Trash Popover (Portaled to body so never clipped by Sidebar) */}
+      {trashOpen &&
+        createPortal(
+          <>
+            <div className="fixed inset-0 z-[9980]" onClick={() => setTrashOpen(false)} />
+            <div className="animate-folio-pop fixed left-3 bottom-14 z-[9990] w-80 max-h-96 flex flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-3 py-2.5 border-b border-[var(--border-subtle)]">
+                <span className="text-[13px] font-semibold">휴지통 (.trash)</span>
+                <button
+                  type="button"
+                  onClick={() => setTrashOpen(false)}
+                  className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="p-2 border-b border-[var(--border-subtle)]">
+                <input
+                  type="text"
+                  value={trashQuery}
+                  onChange={(e) => setTrashQuery(e.target.value)}
+                  placeholder="삭제된 페이지 검색..."
+                  className="w-full px-2.5 py-1.5 text-[12.5px] rounded-md bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] outline-none focus:border-blue-500"
+                />
+              </div>
+              <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+                {filteredTrash.length === 0 ? (
+                  <div className="py-8 text-center text-[12.5px] text-[var(--text-muted)]">
+                    휴지통이 비어 있습니다.
+                  </div>
+                ) : (
+                  filteredTrash.map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--bg-hover)] text-[13px]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span>{p.icon || '📄'}</span>
+                        <span className="truncate">{p.title || '제목 없음'}</span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onRestorePage(p)}
+                          className="p-1 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-blue-500"
+                          title="복원"
+                        >
+                          <RotateCcw size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteForever(p.id)}
+                          className="p-1 rounded hover:bg-rose-500/15 text-[var(--text-muted)] hover:text-rose-500"
+                          title="영구 삭제"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </>,
+          document.body
+        )}
 
       {/* Fixed-position Folder Context Menu (never clipped by sidebar scroll!) */}
       {folderMenuState && (

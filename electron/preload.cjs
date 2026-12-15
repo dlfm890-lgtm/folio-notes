@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('folio', {
   importMarkdown: () => ipcRenderer.invoke('vault:importMarkdown'),
   importDocuments: () => ipcRenderer.invoke('vault:importDocuments'),
   openAsset: (relPath) => ipcRenderer.invoke('vault:openAsset', relPath),
+  aiRefineDocument: (payload) => ipcRenderer.invoke('vault:aiRefineDocument', payload),
   exportMarkdown: (payload) => ipcRenderer.invoke('vault:exportMarkdown', payload),
   setTheme: (theme) => ipcRenderer.invoke('app:setTheme', theme),
   // AI & Voice Dictation

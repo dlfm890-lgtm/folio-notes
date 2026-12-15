@@ -16,6 +16,12 @@ import {
   Strikethrough,
   Code,
   Link2,
+  Sparkles,
+  Loader2,
+  Move,
+  Maximize2,
+  Minimize2,
+  ExternalLink,
 } from 'lucide-react';
 import { Block, BlockType, PageDoc } from '../types';
 import {
@@ -172,22 +178,127 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   const [formatBar, setFormatBar] = useState<FormatToolbarState | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [pdfExpanded, setPdfExpanded] = useState(true);
-  const [pdfTall, setPdfTall] = useState(false);
+  const [pdfInlineHeight, setPdfInlineHeight] = useState(560);
+  const [pdfFloating, setPdfFloating] = useState(false);
+  const [pdfFloatPos, setPdfFloatPos] = useState({ x: 80, y: 72 });
+  const [pdfFloatSize, setPdfFloatSize] = useState({ w: 680, h: 580 });
+  const [pdfInteracting, setPdfInteracting] = useState(false);
+  const [refiningPath, setRefiningPath] = useState<string | null>(null);
+  const [refineError, setRefineError] = useState<string | null>(null);
 
-  const attachedPdfs = useMemo(() => {
-    const found: Array<{ name: string; relPath: string }> = [];
-    const seen = new Set<string>();
-    const rx = /\[([^\]]*)\]\((_assets\/[^\s)]+\.pdf)\)/gi;
+  const attachedDocs = useMemo(() => {
+    const found: Array<{ name: string; relPath: string; ext: 'pdf' | 'hwpx' | 'docx' }> = [];
+    const seenPath = new Set<string>();
+    const seenName = new Set<string>();
+    const rx = /!?\[([^\]]*)\]\((_assets\/[^)]+\.(pdf|hwpx|docx))\)/gi;
     let m: RegExpExecArray | null;
     while ((m = rx.exec(markdown || '')) !== null) {
-      const relPath = m[2];
-      if (seen.has(relPath)) continue;
-      seen.add(relPath);
-      const name = (m[1] || relPath.split('/').pop() || '문서.pdf').replace(/^📎\s*원본 문서 첨부:\s*/i, '').trim();
-      found.push({ name, relPath });
+      const relPath = m[2].trim();
+      const normPath = decodeURIComponent(relPath).toLowerCase();
+      const ext = m[3].toLowerCase() as 'pdf' | 'hwpx' | 'docx';
+      const name = (m[1] || relPath.split('/').pop() || '문서')
+        .replace(/^(?:📎\s*원본 문서 첨부:|📕|📘|📝)\s*/i, '')
+        .trim();
+      const normName = name.toLowerCase();
+      if (seenPath.has(normPath) || (normName && seenName.has(normName))) continue;
+      seenPath.add(normPath);
+      if (normName) seenName.add(normName);
+      found.push({ name, relPath, ext });
     }
     return found;
   }, [markdown]);
+
+  const hasPdfBlockInEditor = useMemo(
+    () => blocks.some((b) => b.type === 'pdf'),
+    [blocks]
+  );
+
+  const attachedPdfs = useMemo(
+    () => attachedDocs.filter((d) => d.ext === 'pdf'),
+    [attachedDocs]
+  );
+
+  const handleAIRefineDoc = async (doc: { name: string; relPath: string }) => {
+    if (refiningPath) return;
+    setRefiningPath(doc.relPath);
+    setRefineError(null);
+    try {
+      const res = await storage.aiRefineDocument({
+        relPath: doc.relPath,
+        currentContent: markdown,
+        fileName: doc.name,
+      });
+      if (res?.markdown) {
+        onChangeMarkdown(res.markdown);
+      }
+    } catch (err: any) {
+      setRefineError(err?.message || 'AI 정밀 변환에 실패했습니다.');
+    } finally {
+      setRefiningPath(null);
+    }
+  };
+
+  const startPdfInlineResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setPdfInteracting(true);
+    const startY = e.clientY;
+    const startH = pdfInlineHeight;
+    const onMove = (ev: MouseEvent) => {
+      const nextH = Math.min(1100, Math.max(240, startH + (ev.clientY - startY)));
+      setPdfInlineHeight(nextH);
+    };
+    const onUp = () => {
+      setPdfInteracting(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startPdfFloatDrag = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    setPdfInteracting(true);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initX = pdfFloatPos.x;
+    const initY = pdfFloatPos.y;
+    const onMove = (ev: MouseEvent) => {
+      const nextX = Math.max(12, Math.min(window.innerWidth - 260, initX + (ev.clientX - startX)));
+      const nextY = Math.max(12, Math.min(window.innerHeight - 120, initY + (ev.clientY - startY)));
+      setPdfFloatPos({ x: nextX, y: nextY });
+    };
+    const onUp = () => {
+      setPdfInteracting(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startPdfFloatResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setPdfInteracting(true);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initW = pdfFloatSize.w;
+    const initH = pdfFloatSize.h;
+    const onMove = (ev: MouseEvent) => {
+      const nextW = Math.min(window.innerWidth - 32, Math.max(360, initW + (ev.clientX - startX)));
+      const nextH = Math.min(window.innerHeight - 32, Math.max(260, initH + (ev.clientY - startY)));
+      setPdfFloatSize({ w: nextW, h: nextH });
+    };
+    const onUp = () => {
+      setPdfInteracting(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
   const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
   const [editingToggleId, setEditingToggleId] = useState<string | null>(null);
   const [zoomedBlockId, setZoomedBlockId] = useState<string | null>(null);
@@ -1236,6 +1347,88 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
         </div>
       )}
 
+      {/* Attached Document Top Bar (Immediately visible without scrolling!) */}
+      {attachedDocs.length > 0 && (
+        <div className="mb-4 space-y-2">
+          {attachedDocs.map((doc) => {
+            const isRefining = refiningPath === doc.relPath;
+            const badge = doc.ext === 'pdf' ? '📕 PDF' : doc.ext === 'hwpx' ? '📘 한글' : '📝 워드';
+            return (
+              <div
+                key={`docbar-top-${doc.relPath}`}
+                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-indigo-500/25 bg-indigo-500/[0.05] text-[12.5px]"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-semibold shrink-0">{badge}</span>
+                  <span className="truncate text-[var(--text-muted)]">{doc.name}</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={Boolean(refiningPath)}
+                    onClick={() => handleAIRefineDoc(doc)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-[12px] font-medium shadow-sm disabled:opacity-55 transition-all"
+                    title="원본 파일을 AI로 다시 읽어 깨진 글자·표·제목 구조를 정밀하게 복원합니다"
+                  >
+                    {isRefining ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Sparkles size={13} />
+                    )}
+                    {isRefining ? 'AI 정밀 변환 중...' : 'AI 정밀 변환'}
+                  </button>
+                  {doc.ext === 'pdf' && !hasPdfBlockInEditor && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const pdfBlk = createBlock('pdf', '', {
+                          pdfTitle: doc.name,
+                          pdfUrl: doc.relPath,
+                        });
+                        commitBlocks((prev) => [pdfBlk, ...prev]);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-500/35 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 text-[12px] font-medium"
+                      title="PDF 미리보기를 드래그 가능한 블록으로 노트 상단에 삽입합니다"
+                    >
+                      <Plus size={12} />
+                      PDF 블록 넣기
+                    </button>
+                  )}
+                  {doc.ext === 'pdf' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPdfExpanded(true);
+                        setPdfFloating((v) => !v);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] font-medium"
+                      title="PDF 뷰어를 자유롭게 드래그·크기 조절하는 창으로 띄웁니다"
+                    >
+                      <Maximize2 size={12} />
+                      {pdfFloating ? '블록으로 복귀' : 'PDF 자유 창'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => storage.openAsset(doc.relPath)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    title="기본 앱으로 원본 파일 열기"
+                  >
+                    <ExternalLink size={12} />
+                    원본 열기
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+          {refineError && (
+            <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 text-[12px]">
+              {refineError}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Blocks List */}
       <div className="space-y-1">
         {visibleBlockEntries.map(({ block, index, hasChildren, childCount, displayIndent }) => {
@@ -1743,6 +1936,91 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                   </div>
                 )}
 
+                {block.type === 'pdf' && block.pdfUrl && (
+                  <div className="my-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50 overflow-hidden shadow-sm">
+                    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[12px]">
+                      <button
+                        type="button"
+                        onClick={() => setPdfExpanded((v) => !v)}
+                        className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] min-w-0"
+                      >
+                        {pdfExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        <span>📕 PDF 미리보기</span>
+                        <span className="text-[11.5px] font-normal text-[var(--text-muted)] truncate">
+                          ({block.pdfTitle || 'PDF 문서'})
+                        </span>
+                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => moveBlock(block.id, -1)}
+                          className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          title="이 PDF 블록 위로 이동 (왼쪽 :: 핸들로 드래그도 가능)"
+                        >
+                          <ArrowUp size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveBlock(block.id, 1)}
+                          className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          title="이 PDF 블록 아래로 이동 (왼쪽 :: 핸들로 드래그도 가능)"
+                        >
+                          <ArrowDown size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPdfExpanded(true);
+                            setPdfFloating(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11.5px] font-medium"
+                          title="자유롭게 이동·크기 조절하는 플로팅 창으로 띄우기"
+                        >
+                          <Maximize2 size={11} />
+                          자유 창
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => storage.openAsset(block.pdfUrl!)}
+                          className="px-2 py-1 rounded-md bg-blue-600/10 hover:bg-blue-600/20 text-blue-600 dark:text-blue-400 text-[11.5px] font-medium"
+                        >
+                          외부 앱
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteBlock(block.id)}
+                          className="p-1 rounded hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-500"
+                          title="PDF 미리보기 블록 삭제 (원본 파일은 유지됨)"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                    {pdfExpanded && !pdfFloating && (
+                      <>
+                        <div
+                          style={{ height: `${pdfInlineHeight}px` }}
+                          className="relative w-full bg-white"
+                        >
+                          <iframe
+                            src={`${resolveAssetUrl(block.pdfUrl)}#toolbar=1&navpanes=0&view=FitH`}
+                            title={block.pdfTitle || 'PDF'}
+                            className="w-full h-full border-0"
+                          />
+                          {pdfInteracting && <div className="absolute inset-0 z-10 bg-transparent" />}
+                        </div>
+                        <div
+                          onMouseDown={startPdfInlineResize}
+                          className="h-3 bg-[var(--bg-sidebar)] hover:bg-blue-500/15 border-t border-[var(--border-subtle)] cursor-ns-resize flex items-center justify-center select-none group"
+                          title="위아래로 드래그하여 PDF 미리보기 높이 조절"
+                        >
+                          <span className="w-10 h-1 rounded-full bg-[var(--text-muted)]/35 group-hover:bg-blue-500 transition-colors" />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
                 {block.type === 'image' && (
                   <div className="my-2">
                     {block.imageUrl ? (
@@ -2002,59 +2280,62 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
         className="min-h-[120px] cursor-text"
       />
 
-      {/* Inline PDF Preview Viewer (renders attached _assets/*.pdf directly below the note) */}
-      {attachedPdfs.length > 0 && (
-        <div className="mt-6 space-y-4">
-          {attachedPdfs.map((pdf) => {
-            const pdfUrl = `${resolveAssetUrl(pdf.relPath)}#toolbar=1&navpanes=0&view=FitH`;
-            return (
-              <div
-                key={pdf.relPath}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50 overflow-hidden shadow-sm"
-              >
-                <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[12.5px]">
-                  <button
-                    type="button"
-                    onClick={() => setPdfExpanded((v) => !v)}
-                    className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] min-w-0"
-                  >
-                    {pdfExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    <span>📕 원본 PDF 미리보기</span>
-                    <span className="text-[11.5px] font-normal text-[var(--text-muted)] truncate">
-                      ({pdf.name})
-                    </span>
-                  </button>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {pdfExpanded && (
-                      <button
-                        type="button"
-                        onClick={() => setPdfTall((v) => !v)}
-                        className="px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      >
-                        {pdfTall ? '기본 높이' : '크게 보기'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => storage.openAsset(pdf.relPath)}
-                      className="px-2.5 py-1 rounded-md bg-blue-600/10 hover:bg-blue-600/20 text-blue-600 dark:text-blue-400 text-[11.5px] font-medium"
-                    >
-                      외부 앱으로 열기
-                    </button>
-                  </div>
-                </div>
-                {pdfExpanded && (
-                  <iframe
-                    src={pdfUrl}
-                    title={pdf.name}
-                    className={`w-full bg-white transition-all ${pdfTall ? 'h-[860px]' : 'h-[600px]'}`}
-                  />
-                )}
+      {/* Floating PDF Window Overlay (only when popped out as a free floating window) */}
+      {attachedPdfs.length > 0 && pdfFloating && (() => {
+        const pdf = attachedPdfs[0];
+        const pdfUrl = `${resolveAssetUrl(pdf.relPath)}#toolbar=1&navpanes=0&view=FitH`;
+        return (
+          <div
+            style={{
+              left: pdfFloatPos.x,
+              top: pdfFloatPos.y,
+              width: pdfFloatSize.w,
+              height: pdfFloatSize.h,
+            }}
+            className="fixed z-50 flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl overflow-hidden"
+          >
+            <div
+              onMouseDown={startPdfFloatDrag}
+              className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] cursor-move select-none shrink-0 text-[12px]"
+              title="이 헤더를 드래그해 PDF 창 위치를 자유롭게 옮기세요"
+            >
+              <div className="flex items-center gap-1.5 font-semibold min-w-0">
+                <Move size={13} className="text-blue-500 shrink-0" />
+                <span className="truncate">📕 {pdf.name}</span>
               </div>
-            );
-          })}
-        </div>
-      )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPdfFloating(false)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11.5px]"
+                  title="플로팅 창 닫고 블록으로 돌아가기"
+                >
+                  <Minimize2 size={12} />
+                  블록으로
+                </button>
+                <button
+                  type="button"
+                  onClick={() => storage.openAsset(pdf.relPath)}
+                  className="px-2 py-1 rounded-md bg-blue-600/10 hover:bg-blue-600/20 text-blue-600 dark:text-blue-400 text-[11.5px] font-medium"
+                >
+                  외부 앱
+                </button>
+              </div>
+            </div>
+            <div className="relative flex-1 min-h-0 bg-white">
+              <iframe src={pdfUrl} title={pdf.name} className="w-full h-full border-0" />
+              {pdfInteracting && <div className="absolute inset-0 z-10 bg-transparent" />}
+            </div>
+            <div
+              onMouseDown={startPdfFloatResize}
+              className="absolute right-0 bottom-0 w-5 h-5 cursor-nwse-resize z-20 flex items-end justify-end p-1 group"
+              title="드래그하여 PDF 창 가로·세로 크기 자유 조절"
+            >
+              <span className="w-2.5 h-2.5 border-r-2 border-b-2 border-[var(--text-muted)]/60 group-hover:border-blue-500 rounded-br-sm" />
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Child Pages Section */}
       {childPages.length > 0 && onSelectPage && (

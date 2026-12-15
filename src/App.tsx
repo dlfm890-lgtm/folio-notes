@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FilePlus2, Database, ArrowUpCircle, ExternalLink, X, Plus, Columns2, Minimize2, ArrowLeftRight } from 'lucide-react';
+import { FilePlus2, Database, ArrowUpCircle, ExternalLink, X, Plus, Minimize2, ArrowLeftRight, Search, ChevronDown } from 'lucide-react';
 import { AISettings, CloudStatus, ItemProps, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from './types';
 import { DEFAULT_STATUSES, PAGE_TEMPLATES, THEME_PRESETS } from './constants/presets';
 import { blocksToMarkdown, markdownToBlocks } from './utils/markdown';
@@ -26,9 +26,12 @@ import { FindReplaceBar } from './components/FindReplaceBar';
 import { MindMapView } from './components/MindMapView';
 import { HomeDashboard } from './components/HomeDashboard';
 import { ReaderModeModal } from './components/ReaderModeModal';
+import { GlobalTooltip } from './components/GlobalTooltip';
+import { TagExplorerModal } from './components/TagExplorerModal';
 
 const UI_FONT_SCALE_KEY = 'folio_ui_font_scale_v1';
 const SPLIT_RATIO_KEY = 'folio_split_ratio_v1';
+const REDUCE_MOTION_KEY = 'folio_reduce_motion_v1';
 
 const ONBOARDING_STORAGE_KEY = 'folio_onboarding_seen_v1';
 
@@ -48,6 +51,8 @@ export const App: React.FC = () => {
   const [navIndex, setNavIndex] = useState<number>(-1);
   const [splitPageId, setSplitPageId] = useState<string | null>(null);
   const [activeSplitPane, setActiveSplitPane] = useState<'left' | 'right'>('left');
+  const [splitPicker, setSplitPicker] = useState<{ pane: 'left' | 'right'; query: string } | null>(null);
+  const [dragOverSplitPane, setDragOverSplitPane] = useState<'left' | 'right' | null>(null);
   const [splitRatio, setSplitRatio] = useState<number>(() => {
     try {
       const saved = parseFloat(localStorage.getItem(SPLIT_RATIO_KEY) || '50');
@@ -61,9 +66,13 @@ export const App: React.FC = () => {
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
-  const [homeOpen, setHomeOpen] = useState(false);
+  const [homeOpen, setHomeOpen] = useState(true);
   const [mindMapOpen, setMindMapOpen] = useState(false);
   const [readerOpen, setReaderOpen] = useState(false);
+  const [tagExplorer, setTagExplorer] = useState<{ open: boolean; tag: string | null }>({
+    open: false,
+    tag: null,
+  });
   const [uiFontScale, setUiFontScale] = useState<number>(() => {
     try {
       const saved = parseFloat(localStorage.getItem(UI_FONT_SCALE_KEY) || '1');
@@ -72,6 +81,13 @@ export const App: React.FC = () => {
       // ignore
     }
     return 1;
+  });
+  const [reduceMotion, setReduceMotion] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(REDUCE_MOTION_KEY) === 'true';
+    } catch {
+      return false;
+    }
   });
   const [vaultInfo, setVaultInfo] = useState<VaultInfo>({
     vaultPath: '',
@@ -307,6 +323,15 @@ export const App: React.FC = () => {
   }, [isDark, themeMode]);
 
   useEffect(() => {
+    document.documentElement.setAttribute('data-reduce-motion', reduceMotion ? 'true' : 'false');
+    try {
+      localStorage.setItem(REDUCE_MOTION_KEY, String(reduceMotion));
+    } catch {
+      // ignore
+    }
+  }, [reduceMotion]);
+
+  useEffect(() => {
     if (window.folio?.setZoomFactor) {
       window.folio.setZoomFactor(uiFontScale);
       (document.documentElement.style as any).zoom = '';
@@ -487,6 +512,8 @@ export const App: React.FC = () => {
       setPages((prev) => [...prev, saved]);
       if (!isDbChild) {
         setActivePageId(saved.id);
+        setHomeOpen(false);
+        setMindMapOpen(false);
         setShowRawMarkdown(false);
       }
       return saved;
@@ -1288,7 +1315,13 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
-      {sidebarOpen && !focusMode && (
+      <div
+        style={{
+          width: sidebarOpen && !focusMode ? sidebarWidth : 0,
+          opacity: sidebarOpen && !focusMode ? 1 : 0,
+        }}
+        className="folio-sidebar-shell shrink-0 h-full overflow-hidden"
+      >
         <Sidebar
           pages={pages}
           folders={folders}
@@ -1341,6 +1374,7 @@ export const App: React.FC = () => {
           onBulkFavorite={handleBulkFavorite}
           onBulkTrash={handleBulkTrash}
           onOpenSearch={() => setSearchOpen(true)}
+          onOpenTagExplorer={(tag) => setTagExplorer({ open: true, tag: tag ?? null })}
           onImportMarkdown={handleImportMarkdown}
           onExportMarkdown={handleExportMarkdown}
           onChooseVault={handleChooseVault}
@@ -1349,7 +1383,7 @@ export const App: React.FC = () => {
           onChangeUiFontScale={setUiFontScale}
           onSelectTheme={handleSelectTheme}
         />
-      )}
+      </div>
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
@@ -1403,6 +1437,8 @@ export const App: React.FC = () => {
             onOpenReaderMode={() => setReaderOpen(true)}
             uiFontScale={uiFontScale}
             onChangeUiFontScale={setUiFontScale}
+            reduceMotion={reduceMotion}
+            onToggleReduceMotion={() => setReduceMotion((v) => !v)}
             page={activePage}
             breadcrumbs={breadcrumbs}
             onSelectPage={(id) => navigateToPage(id)}
@@ -1487,44 +1523,144 @@ export const App: React.FC = () => {
         <div ref={splitContainerRef} className={`flex-1 flex min-h-0 overflow-hidden relative ${isResizingSplit ? 'select-none cursor-col-resize' : ''}`}>
         <main
           onMouseDown={() => splitPageId && setActiveSplitPane('left')}
+          onDragOver={(e) => {
+            if (splitPageId && e.dataTransfer.types.includes('application/x-folio-page-id')) {
+              e.preventDefault();
+              setDragOverSplitPane('left');
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setDragOverSplitPane((cur) => (cur === 'left' ? null : cur));
+            }
+          }}
+          onDrop={(e) => {
+            const droppedId = e.dataTransfer.getData('application/x-folio-page-id');
+            if (splitPageId && droppedId) {
+              e.preventDefault();
+              setActiveSplitPane('left');
+              setActivePageId(droppedId);
+              setHomeOpen(false);
+              setMindMapOpen(false);
+              setDragOverSplitPane(null);
+            }
+          }}
           style={splitPageId ? { width: `${splitRatio}%`, flex: 'none' } : undefined}
-          className={`flex flex-col min-w-0 overflow-hidden ${splitPageId ? '' : 'flex-1'} ${
+          className={`relative flex flex-col min-w-0 overflow-hidden ${splitPageId ? '' : 'flex-1'} ${
             splitPageId && activeSplitPane === 'left' ? 'border-t-2 border-t-blue-500' : splitPageId ? 'border-t-2 border-t-transparent' : ''
           }`}
         >
-          {/* Symmetrical Left Pane Header (shown only in Split View) */}
+          {dragOverSplitPane === 'left' && (
+            <div className="pointer-events-none absolute inset-2 z-40 rounded-2xl border-2 border-dashed border-blue-500 bg-blue-500/10 backdrop-blur-[2px] flex items-center justify-center">
+              <div className="px-4 py-2 rounded-xl bg-blue-600 text-white text-[13px] font-semibold shadow-lg">
+                여기에 놓아 왼쪽 창에 열기
+              </div>
+            </div>
+          )}
+          {/* Symmetrical Left Pane Header with Searchable Switcher (shown only in Split View) */}
           {splitPageId && activePage && (
-            <div className="h-9 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 flex items-center justify-between gap-2 shrink-0 text-[12px]">
-              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <div className="relative h-9 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 flex items-center justify-between gap-2 shrink-0 text-[12px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSplitPane('left');
+                  setSplitPicker((cur) =>
+                    cur?.pane === 'left' ? null : { pane: 'left', query: '' }
+                  );
+                }}
+                className="flex items-center gap-1.5 min-w-0 flex-1 py-1 px-1.5 -ml-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left"
+                data-tip="클릭하여 노트 검색/전환 (사이드바에서 드래그도 가능)"
+              >
                 <span
                   className={`w-2 h-2 rounded-full shrink-0 transition-colors ${
                     activeSplitPane === 'left' ? 'bg-blue-500' : 'bg-[var(--text-muted)]/35'
                   }`}
                 />
-                <select
-                  value={activePage.id}
-                  onChange={(e) => {
-                    setActiveSplitPane('left');
-                    setActivePageId(e.target.value);
-                  }}
-                  className="flex-1 min-w-0 bg-transparent outline-none font-medium truncate cursor-pointer"
-                >
-                  {pages
-                    .filter((p) => !p.isTrashed)
-                    .map((p) => (
-                      <option key={`lp-${p.id}`} value={p.id}>
-                        {p.icon || '📄'} {p.title || '제목 없음'}
-                      </option>
-                    ))}
-                </select>
-              </div>
+                <span className="shrink-0">{activePage.icon || '📄'}</span>
+                <span className="font-medium truncate flex-1">{activePage.title || '제목 없음'}</span>
+                <ChevronDown size={12} className="text-[var(--text-muted)] shrink-0" />
+              </button>
               <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0">
                 {Math.round(splitRatio)}%
               </span>
+
+              {splitPicker?.pane === 'left' && (() => {
+                const q = splitPicker.query.trim().toLowerCase();
+                const matches = pages
+                  .filter((p) => !p.isTrashed)
+                  .filter(
+                    (p) =>
+                      !q ||
+                      (p.title || '').toLowerCase().includes(q) ||
+                      (p.folder || '').toLowerCase().includes(q) ||
+                      (p.props?.tags || []).some((t) => t.toLowerCase().includes(q))
+                  )
+                  .slice(0, 25);
+                return (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setSplitPicker(null)} />
+                    <div className="animate-folio-pop absolute left-2 top-10 z-50 w-72 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl overflow-hidden">
+                      <div className="p-2 border-b border-[var(--border-subtle)] flex items-center gap-1.5">
+                        <Search size={13} className="text-[var(--text-muted)] shrink-0" />
+                        <input
+                          type="text"
+                          autoFocus
+                          value={splitPicker.query}
+                          onChange={(e) => setSplitPicker({ pane: 'left', query: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && matches[0]) {
+                              setActivePageId(matches[0].id);
+                              setSplitPicker(null);
+                            } else if (e.key === 'Escape') {
+                              setSplitPicker(null);
+                            }
+                          }}
+                          placeholder="노트 제목 · 폴더 · 태그 검색..."
+                          className="w-full bg-transparent outline-none text-[12px]"
+                        />
+                      </div>
+                      <div className="max-h-64 overflow-y-auto p-1 space-y-0.5">
+                        {matches.length === 0 ? (
+                          <div className="py-5 text-center text-[11.5px] text-[var(--text-muted)]">
+                            일치하는 노트가 없습니다
+                          </div>
+                        ) : (
+                          matches.map((p) => (
+                            <button
+                              key={`lp-pick-${p.id}`}
+                              type="button"
+                              onClick={() => {
+                                setActivePageId(p.id);
+                                setSplitPicker(null);
+                              }}
+                              className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[12.5px] ${
+                                p.id === activePage.id
+                                  ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 font-medium'
+                                  : 'hover:bg-[var(--bg-hover)]'
+                              }`}
+                            >
+                              <span className="shrink-0">{p.icon || '📄'}</span>
+                              <span className="truncate flex-1">{p.title || '제목 없음'}</span>
+                              {p.folder && (
+                                <span className="text-[10px] text-[var(--text-muted)] truncate max-w-[70px]">
+                                  {p.folder}
+                                </span>
+                              )}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
+          <div
+            key={homeOpen ? 'view-home' : mindMapOpen ? `view-mm-${activePage?.id}` : showRawMarkdown ? `view-md-${activePage?.id}` : `view-page-${activePage?.id || 'empty'}`}
+            className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 animate-folio-fade-up"
+          >
           {homeOpen ? (
             <HomeDashboard
               pages={pages}
@@ -1675,34 +1811,58 @@ export const App: React.FC = () => {
           return (
             <aside
               onMouseDown={() => setActiveSplitPane('right')}
-              className={`flex-1 min-w-0 bg-[var(--bg-primary)] flex flex-col overflow-hidden ${
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('application/x-folio-page-id')) {
+                  e.preventDefault();
+                  setDragOverSplitPane('right');
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setDragOverSplitPane((cur) => (cur === 'right' ? null : cur));
+                }
+              }}
+              onDrop={(e) => {
+                const droppedId = e.dataTransfer.getData('application/x-folio-page-id');
+                if (droppedId) {
+                  e.preventDefault();
+                  setActiveSplitPane('right');
+                  setSplitPageId(droppedId);
+                  setDragOverSplitPane(null);
+                }
+              }}
+              className={`relative animate-folio-slide-right flex-1 min-w-0 bg-[var(--bg-primary)] flex flex-col overflow-hidden ${
                 activeSplitPane === 'right' ? 'border-t-2 border-t-blue-500' : 'border-t-2 border-t-transparent'
               }`}
             >
-              <div className="h-9 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 flex items-center justify-between gap-1.5 shrink-0 text-[12px]">
-                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              {dragOverSplitPane === 'right' && (
+                <div className="pointer-events-none absolute inset-2 z-40 rounded-2xl border-2 border-dashed border-blue-500 bg-blue-500/10 backdrop-blur-[2px] flex items-center justify-center">
+                  <div className="px-4 py-2 rounded-xl bg-blue-600 text-white text-[13px] font-semibold shadow-lg">
+                    여기에 놓아 오른쪽 창에 열기
+                  </div>
+                </div>
+              )}
+              <div className="relative h-9 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 flex items-center justify-between gap-1.5 shrink-0 text-[12px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSplitPane('right');
+                    setSplitPicker((cur) =>
+                      cur?.pane === 'right' ? null : { pane: 'right', query: '' }
+                    );
+                  }}
+                  className="flex items-center gap-1.5 min-w-0 flex-1 py-1 px-1.5 -ml-1.5 rounded-md hover:bg-[var(--bg-hover)] text-left"
+                  data-tip="클릭하여 노트 검색/전환 (사이드바에서 드래그도 가능)"
+                >
                   <span
                     className={`w-2 h-2 rounded-full shrink-0 transition-colors ${
                       activeSplitPane === 'right' ? 'bg-blue-500' : 'bg-[var(--text-muted)]/35'
                     }`}
                   />
-                  <select
-                    value={splitPage.id}
-                    onChange={(e) => {
-                      setActiveSplitPane('right');
-                      setSplitPageId(e.target.value);
-                    }}
-                    className="flex-1 min-w-0 bg-transparent outline-none font-medium truncate cursor-pointer"
-                  >
-                    {pages
-                      .filter((p) => !p.isTrashed)
-                      .map((p) => (
-                        <option key={`sp-${p.id}`} value={p.id}>
-                          {p.icon || '📄'} {p.title || '제목 없음'}
-                        </option>
-                      ))}
-                  </select>
-                </div>
+                  <span className="shrink-0">{splitPage.icon || '📄'}</span>
+                  <span className="font-medium truncate flex-1">{splitPage.title || '제목 없음'}</span>
+                  <ChevronDown size={12} className="text-[var(--text-muted)] shrink-0" />
+                </button>
                 <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0 mr-0.5">
                   {Math.round(100 - splitRatio)}%
                 </span>
@@ -1710,7 +1870,7 @@ export const App: React.FC = () => {
                   type="button"
                   onClick={handleSwapSplitPanes}
                   className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
-                  title="좌우 노트 위치 바꾸기"
+                  data-tip="좌우 노트 위치 바꾸기"
                 >
                   <ArrowLeftRight size={13} />
                 </button>
@@ -1719,14 +1879,89 @@ export const App: React.FC = () => {
                   onClick={() => {
                     setSplitPageId(null);
                     setActiveSplitPane('left');
+                    setSplitPicker(null);
                   }}
                   className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-rose-500 shrink-0"
-                  title="분할 보기 닫기"
+                  data-tip="분할 보기 닫기"
                 >
                   <X size={13} />
                 </button>
+
+                {splitPicker?.pane === 'right' && (() => {
+                  const q = splitPicker.query.trim().toLowerCase();
+                  const matches = pages
+                    .filter((p) => !p.isTrashed)
+                    .filter(
+                      (p) =>
+                        !q ||
+                        (p.title || '').toLowerCase().includes(q) ||
+                        (p.folder || '').toLowerCase().includes(q) ||
+                        (p.props?.tags || []).some((t) => t.toLowerCase().includes(q))
+                    )
+                    .slice(0, 25);
+                  return (
+                    <>
+                      <div className="fixed inset-0 z-40" onClick={() => setSplitPicker(null)} />
+                      <div className="animate-folio-pop absolute left-2 top-10 z-50 w-72 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl overflow-hidden">
+                        <div className="p-2 border-b border-[var(--border-subtle)] flex items-center gap-1.5">
+                          <Search size={13} className="text-[var(--text-muted)] shrink-0" />
+                          <input
+                            type="text"
+                            autoFocus
+                            value={splitPicker.query}
+                            onChange={(e) => setSplitPicker({ pane: 'right', query: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && matches[0]) {
+                                setSplitPageId(matches[0].id);
+                                setSplitPicker(null);
+                              } else if (e.key === 'Escape') {
+                                setSplitPicker(null);
+                              }
+                            }}
+                            placeholder="노트 제목 · 폴더 · 태그 검색..."
+                            className="w-full bg-transparent outline-none text-[12px]"
+                          />
+                        </div>
+                        <div className="max-h-64 overflow-y-auto p-1 space-y-0.5">
+                          {matches.length === 0 ? (
+                            <div className="py-5 text-center text-[11.5px] text-[var(--text-muted)]">
+                              일치하는 노트가 없습니다
+                            </div>
+                          ) : (
+                            matches.map((p) => (
+                              <button
+                                key={`rp-pick-${p.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setSplitPageId(p.id);
+                                  setSplitPicker(null);
+                                }}
+                                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[12.5px] ${
+                                  p.id === splitPage.id
+                                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 font-medium'
+                                    : 'hover:bg-[var(--bg-hover)]'
+                                }`}
+                              >
+                                <span className="shrink-0">{p.icon || '📄'}</span>
+                                <span className="truncate flex-1">{p.title || '제목 없음'}</span>
+                                {p.folder && (
+                                  <span className="text-[10px] text-[var(--text-muted)] truncate max-w-[70px]">
+                                    {p.folder}
+                                  </span>
+                                )}
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
-              <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
+              <div
+            key={homeOpen ? 'view-home' : mindMapOpen ? `view-mm-${activePage?.id}` : showRawMarkdown ? `view-md-${activePage?.id}` : `view-page-${activePage?.id || 'empty'}`}
+            className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 animate-folio-fade-up"
+          >
                 <PageHeader
                   page={splitPage}
                   parentDatabase={null}
@@ -1964,6 +2199,18 @@ export const App: React.FC = () => {
           {toast}
         </div>
       )}
+      {/* Dedicated 2-Column Tag Explorer Modal */}
+      <TagExplorerModal
+        open={tagExplorer.open}
+        pages={pages}
+        initialTag={tagExplorer.tag}
+        onClose={() => setTagExplorer((cur) => ({ ...cur, open: false }))}
+        onSelectPage={(id) => navigateToPage(id)}
+        onCreateNoteWithTag={(tag) => setNewNoteModal({ open: true, tag })}
+      />
+
+      {/* Global Viewport-Clamped Apple Frosted Tooltip */}
+      <GlobalTooltip />
     </div>
   );
 };

@@ -474,6 +474,17 @@ export const storage = {
     return false;
   },
 
+  async aiRefineDocument(payload: {
+    relPath: string;
+    currentContent?: string;
+    fileName?: string;
+  }): Promise<{ ok: boolean; markdown: string; method: string }> {
+    if (window.folio?.aiRefineDocument) {
+      return window.folio.aiRefineDocument(payload);
+    }
+    throw new Error('데스크톱 앱(Electron)에서만 AI 원본 문서 정밀 변환을 지원합니다.');
+  },
+
   async exportMarkdown(page: PageDoc, includeFrontmatter = false): Promise<string | false> {
     if (window.folio) {
       return window.folio.exportMarkdown({ page, includeFrontmatter });

@@ -3635,8 +3635,40 @@ async function extractHwpxMarkdown(filePath, vaultPath) {
   };
 
   const blocks = [];
+  const footnotes = [];
+  const endnotes = [];
+  const memos = [];
+
   for (const secName of sectionNames) {
-    const xml = await zip.files[secName].async('string');
+    let xml = await zip.files[secName].async('string');
+
+    // 1. Extract HWPX footnotes (<hp:footNote>), endnotes (<hp:endNote>), and memos (<hp:memo>)
+    //    Replace inline with [^N] so footnote text never breaks mid-sentence!
+    xml = xml.replace(/<hp:footNote\b[\s\S]*?<\/hp:footNote>/g, (fnXml) => {
+      const fnParas = fnXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [fnXml];
+      const text = fnParas.map((p) => extractParagraphText(p)).filter(Boolean).join(' ').trim();
+      if (!text) return '';
+      const num = footnotes.length + 1;
+      footnotes.push(`[^${num}]: ${text}`);
+      return `<hp:t>[^${num}]</hp:t>`;
+    });
+
+    xml = xml.replace(/<hp:endNote\b[\s\S]*?<\/hp:endNote>/g, (enXml) => {
+      const enParas = enXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [enXml];
+      const text = enParas.map((p) => extractParagraphText(p)).filter(Boolean).join(' ').trim();
+      if (!text) return '';
+      const num = endnotes.length + 1;
+      endnotes.push(`${num}. ${text}`);
+      return `<hp:t>[미주 ${num}]</hp:t>`;
+    });
+
+    xml = xml.replace(/<hp:memo\b[\s\S]*?<\/hp:memo>/g, (mXml) => {
+      const mParas = mXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [mXml];
+      const text = mParas.map((p) => extractParagraphText(p)).filter(Boolean).join(' ').trim();
+      if (text) memos.push(`- ${text}`);
+      return '';
+    });
+
     const tableMap = new Map();
     let tableIdx = 0;
     const xmlWithTableTokens = xml.replace(/<hp:tbl\b[\s\S]*?<\/hp:tbl>/g, (tblXml) => {
@@ -3669,6 +3701,16 @@ async function extractHwpxMarkdown(filePath, vaultPath) {
       }
       blocks.push(line);
     }
+  }
+
+  if (footnotes.length > 0) {
+    blocks.push('---', '## 각주 (Footnotes)', ...footnotes);
+  }
+  if (endnotes.length > 0) {
+    blocks.push('---', '## 미주 (Endnotes)', ...endnotes);
+  }
+  if (memos.length > 0) {
+    blocks.push('---', '## 메모 / 주석 (Comments)', ...memos);
   }
 
   // Extract embedded BinData images if any
@@ -3731,7 +3773,11 @@ async function extractDocxMarkdown(filePath, vaultPath) {
     const out = [];
     const pMatches = withTokens.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
     for (const pXml of pMatches) {
-      const tMatches = pXml.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+      // Preserve inline footnote/endnote reference numbers as [^N]
+      const annotatedP = pXml
+        .replace(/<w:footnoteReference\b[^>]*w:id="(\d+)"[^>]*\/>/gi, '<w:t>[^$1]</w:t>')
+        .replace(/<w:endnoteReference\b[^>]*w:id="(\d+)"[^>]*\/>/gi, '<w:t>[미주 $1]</w:t>');
+      const tMatches = annotatedP.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
       const text = tMatches
         .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
         .join('')
@@ -3762,16 +3808,64 @@ async function extractDocxMarkdown(filePath, vaultPath) {
 
   const blocks = parseDocxXmlToBlocks(xml);
 
+  // Extract Word footnotes (각주), endnotes (미주), and review comments (메모/주석)
+  const extractWordNotes = (noteXml, tagName, prefixFn) => {
+    const items = [];
+    const rx = new RegExp(`<w:${tagName}\\b([^>]*)>([\\s\\S]*?)<\\/w:${tagName}>`, 'gi');
+    let m;
+    while ((m = rx.exec(noteXml)) !== null) {
+      const attrs = m[1] || '';
+      const idMatch = attrs.match(/w:id="([^"]+)"/i);
+      const id = idMatch ? idMatch[1] : '';
+      if (id === '-1' || id === '0') continue; // skip Word separator notes
+      const authorMatch = attrs.match(/w:author="([^"]+)"/i);
+      const author = authorMatch ? unescapeXmlEntities(authorMatch[1]) : '';
+      const text = parseDocxXmlToBlocks(m[2]).join(' ').trim();
+      if (text) items.push(prefixFn(id, author, text));
+    }
+    return items;
+  };
+
   const footnotesEntry = zip.files['word/footnotes.xml'];
   if (footnotesEntry) {
     try {
       const fnXml = await footnotesEntry.async('string');
-      const fnBlocks = parseDocxXmlToBlocks(fnXml).filter((l) => l.length > 1);
-      if (fnBlocks.length > 0) {
-        blocks.push('---', '## 각주 (Footnotes)', ...fnBlocks.map((l) => `- ${l}`));
+      const fnItems = extractWordNotes(fnXml, 'footnote', (id, _a, t) => `[^${id || '?'}]: ${t}`);
+      if (fnItems.length > 0) {
+        blocks.push('---', '## 각주 (Footnotes)', ...fnItems);
       }
     } catch {
       // ignore footnotes parse failure
+    }
+  }
+
+  const endnotesEntry = zip.files['word/endnotes.xml'];
+  if (endnotesEntry) {
+    try {
+      const enXml = await endnotesEntry.async('string');
+      const enItems = extractWordNotes(enXml, 'endnote', (id, _a, t) => `${id || '-'}. ${t}`);
+      if (enItems.length > 0) {
+        blocks.push('---', '## 미주 (Endnotes)', ...enItems);
+      }
+    } catch {
+      // ignore endnotes parse failure
+    }
+  }
+
+  const commentsEntry = zip.files['word/comments.xml'];
+  if (commentsEntry) {
+    try {
+      const cmXml = await commentsEntry.async('string');
+      const cmItems = extractWordNotes(
+        cmXml,
+        'comment',
+        (_id, author, t) => `- ${author ? `**${author}**: ` : ''}${t}`
+      );
+      if (cmItems.length > 0) {
+        blocks.push('---', '## 메모 / 주석 (Comments)', ...cmItems);
+      }
+    } catch {
+      // ignore comments parse failure
     }
   }
 
@@ -3962,64 +4056,23 @@ ipcMain.handle('vault:importDocuments', async () => {
         attachRel = `_assets/${assetFile}`;
         fs.copyFileSync(srcPath, path.join(config.vaultPath, '_assets', assetFile));
 
-        let aiEnhanced = false;
         if (ext === '.hwpx') {
           icon = '📘';
           category = '한글문서';
-          const rawExtracted = await extractHwpxMarkdown(srcPath, config.vaultPath);
-          const polished = await polishImportedMarkdownWithAI({
-            rawMarkdown: rawExtracted,
-            ext,
-            fileName: path.basename(srcPath),
-          });
-          if (polished) {
-            body = polished;
-            aiEnhanced = true;
-          } else {
-            body = rawExtracted;
-          }
+          body = await extractHwpxMarkdown(srcPath, config.vaultPath);
         } else if (ext === '.docx') {
           icon = '📝';
           category = '워드문서';
-          const rawExtracted = await extractDocxMarkdown(srcPath, config.vaultPath);
-          const polished = await polishImportedMarkdownWithAI({
-            rawMarkdown: rawExtracted,
-            ext,
-            fileName: path.basename(srcPath),
-          });
-          if (polished) {
-            body = polished;
-            aiEnhanced = true;
-          } else {
-            body = rawExtracted;
-          }
+          body = await extractDocxMarkdown(srcPath, config.vaultPath);
         } else {
           icon = '📕';
           category = 'PDF논문';
-          // Prefer Gemini native PDF Vision OCR when Gemini API key is configured
-          const visionMd = await extractPdfWithGeminiVision(srcPath, path.basename(srcPath));
-          if (visionMd) {
-            body = visionMd;
-            aiEnhanced = true;
-          } else {
-            const rawExtracted = await extractPdfMarkdown(srcPath);
-            const polished = await polishImportedMarkdownWithAI({
-              rawMarkdown: rawExtracted,
-              ext,
-              fileName: path.basename(srcPath),
-            });
-            if (polished) {
-              body = polished;
-              aiEnhanced = true;
-            } else {
-              body = rawExtracted;
-            }
-          }
+          body = await extractPdfMarkdown(srcPath);
         }
 
-        const aiTag = aiEnhanced ? ' · ✨ AI 정밀 변환 적용' : '';
-        const header = `> [!NOTE] 📎 원본 문서 첨부: [${path.basename(srcPath)}](${attachRel})${aiTag}\n\n`;
-        body = `${header}${body || '*(텍스트를 추출할 수 없는 이미지 기반 문서입니다. 아래 PDF 미리보기 또는 위 첨부 링크를 확인해 보세요.)*'}`;
+        const header = `> [!NOTE] 📎 원본 문서 첨부: [${path.basename(srcPath)}](${attachRel})\n\n`;
+        const pdfBlock = ext === '.pdf' ? `![📕 ${path.basename(srcPath)}](${attachRel})\n\n` : '';
+        body = `${header}${pdfBlock}${body || '*(텍스트를 추출할 수 없는 이미지 기반 문서입니다. 위 PDF 미리보기를 보거나 ✨ AI 정밀 변환 버튼을 눌러보세요.)*'}`;
       } else {
         const raw = fs.readFileSync(srcPath, 'utf-8');
         const parsed = matter(raw);
@@ -4067,6 +4120,71 @@ ipcMain.handle('vault:openAsset', async (_e, relPath) => {
   if (!fs.existsSync(fullPath)) return false;
   await shell.openPath(fullPath);
   return true;
+});
+
+ipcMain.handle('vault:aiRefineDocument', async (_e, payload) => {
+  const { relPath, currentContent, fileName } = payload || {};
+  if (!relPath) throw new Error('첨부된 원본 파일 경로가 없습니다.');
+  const clean = String(relPath).replace(/^folio-asset:\/\/local\//, '').replace(/^\/+/, '');
+  const fullPath = path.resolve(config.vaultPath, decodeURIComponent(clean));
+  const vaultRoot = path.resolve(config.vaultPath);
+  if (fullPath !== vaultRoot && !fullPath.startsWith(vaultRoot + path.sep)) {
+    throw new Error('허용되지 않은 파일 경로입니다.');
+  }
+  if (!fs.existsSync(fullPath)) {
+    throw new Error('보관함(_assets)에서 원본 파일을 찾을 수 없습니다.');
+  }
+
+  const stripAttachHeaders = (md) =>
+    String(md || '')
+      .replace(/^>\s*\[!NOTE\]\s*📎\s*원본 문서 첨부:.*$/gm, '')
+      .replace(/^\s*\n+/g, '')
+      .trim();
+
+  const ext = path.extname(fullPath).toLowerCase();
+  const displayName = fileName || path.basename(fullPath);
+  const cleanCurrent = stripAttachHeaders(currentContent);
+  let refined = null;
+  let method = 'ai-polish';
+
+  if (ext === '.pdf') {
+    refined = await extractPdfWithGeminiVision(fullPath, displayName);
+    if (refined) {
+      method = 'gemini-pdf-vision';
+    } else {
+      const rawText = cleanCurrent || (await extractPdfMarkdown(fullPath));
+      refined = await polishImportedMarkdownWithAI({
+        rawMarkdown: rawText,
+        ext,
+        fileName: displayName,
+      });
+    }
+  } else if (ext === '.hwpx' || ext === '.docx') {
+    const rawText =
+      cleanCurrent ||
+      (ext === '.hwpx'
+        ? await extractHwpxMarkdown(fullPath, config.vaultPath)
+        : await extractDocxMarkdown(fullPath, config.vaultPath));
+    refined = await polishImportedMarkdownWithAI({
+      rawMarkdown: rawText,
+      ext,
+      fileName: displayName,
+    });
+  }
+
+  if (!refined) {
+    throw new Error('AI 정밀 변환을 실행할 수 없습니다. AI 설정에서 Gemini/OpenAI/Claude API 키를 확인해 주세요.');
+  }
+
+  const cleanedRefined = stripAttachHeaders(refined);
+  const hasPdfBlock = ext === '.pdf' && new RegExp(`!\\[[^\\]]*\\]\\(${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`).test(cleanedRefined);
+  const pdfBlockPrefix = ext === '.pdf' && !hasPdfBlock ? `![📕 ${displayName}](${clean})\n\n` : '';
+  const header = `> [!NOTE] 📎 원본 문서 첨부: [${displayName}](${clean}) · ✨ AI 정밀 변환 완료\n\n`;
+  return {
+    ok: true,
+    markdown: `${header}${pdfBlockPrefix}${cleanedRefined}`,
+    method,
+  };
 });
 
 function checkDueRemindersOnStartup() {

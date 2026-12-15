@@ -74,7 +74,8 @@ export type BlockType =
   | 'bookmark'
   | 'divider'
   | 'image'
-  | 'audio';
+  | 'audio'
+  | 'pdf';
 
 export interface Block {
   id: string;
@@ -91,6 +92,8 @@ export interface Block {
   caption?: string;        // image alt/caption
   audioUrl?: string;       // audio relative path or URL
   audioTitle?: string;     // audio label
+  pdfUrl?: string;         // pdf preview block
+  pdfTitle?: string;       // pdf label
   rows?: string[][];       // table rows (first row = header)
   bookmarkUrl?: string;    // bookmark URL
   bookmarkTitle?: string;  // bookmark title
@@ -277,6 +280,11 @@ export interface FolioBridge {
   importMarkdown: () => Promise<PageDoc[]>;
   importDocuments: () => Promise<PageDoc[]>;
   openAsset: (relPath: string) => Promise<boolean>;
+  aiRefineDocument: (payload: {
+    relPath: string;
+    currentContent?: string;
+    fileName?: string;
+  }) => Promise<{ ok: boolean; markdown: string; method: string }>;
   exportMarkdown: (payload: { page: PageDoc; includeFrontmatter: boolean }) => Promise<string | false>;
   setTheme: (theme: ThemeMode) => Promise<boolean>;
   getAISettings: () => Promise<AISettings>;
