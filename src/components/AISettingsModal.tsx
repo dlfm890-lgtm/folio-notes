@@ -501,14 +501,16 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({
                   className="w-full px-3 py-2 rounded-lg bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 text-[13px]"
                 >
                   <option value="gemini" className="bg-[var(--bg-elevated)]">
-                    Gemini 3.5 Transcribe (추천)
+                    Gemini 실시간 받아쓰기 (추천)
                   </option>
                   <option value="openai" className="bg-[var(--bg-elevated)]">
-                    OpenAI Transcribe (Whisper)
+                    OpenAI Whisper 실시간 받아쓰기
                   </option>
-                  <option value="browser" className="bg-[var(--bg-elevated)]">
-                    실시간 브라우저 음성인식
-                  </option>
+                  {!storage.isElectron() && (
+                    <option value="browser" className="bg-[var(--bg-elevated)]">
+                      실시간 브라우저 음성인식 (웹 전용)
+                    </option>
+                  )}
                 </select>
               </div>
 

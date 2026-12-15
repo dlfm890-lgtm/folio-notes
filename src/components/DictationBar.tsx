@@ -196,8 +196,14 @@ export const DictationBar: React.FC<DictationBarProps> = ({
       return;
     }
 
+    // In Electron, browser Web Speech API is not supported; use Gemini engine
+    const effectiveEngine =
+      storage.isElectron() && settings.dictationEngine === 'browser'
+        ? 'gemini'
+        : settings.dictationEngine;
+
     if (
-      settings.dictationEngine === 'gemini' &&
+      effectiveEngine === 'gemini' &&
       !settings.geminiApiKey?.trim() &&
       !settings.detected?.hasEnvGeminiKey
     ) {
@@ -299,8 +305,8 @@ export const DictationBar: React.FC<DictationBarProps> = ({
     setElapsed(0);
     onStreamStart();
 
-    // Browser Web Speech API mode
-    if (settings.dictationEngine === 'browser') {
+    // Browser Web Speech API mode (web preview only; Electron uses Gemini/OpenAI streaming)
+    if (settings.dictationEngine === 'browser' && !storage.isElectron()) {
       const SpeechRec =
         (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       if (!SpeechRec) {
@@ -441,7 +447,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
 
     setStatus('finalizing');
 
-    if (settings.dictationEngine !== 'browser') {
+    if (settings.dictationEngine !== 'browser' || storage.isElectron()) {
       // Wait briefly if an earlier chunk is still returning
       let waitCount = 0;
       while (inFlightRef.current && waitCount < 35) {

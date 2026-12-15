@@ -1202,6 +1202,7 @@ app.whenReady().then(() => {
     callback(false);
   });
 
+  // Serve local vault assets (images & audio) with full HTTP Range (206) support for <audio> playback
   protocol.handle('folio-asset', (request) => {
     try {
       const url = new URL(request.url);
@@ -1214,7 +1215,66 @@ app.whenReady().then(() => {
       if (!fs.existsSync(fullPath)) {
         return new Response('Not Found', { status: 404 });
       }
-      return net.fetch(pathToFileURL(fullPath).toString());
+
+      const ext = path.extname(fullPath).toLowerCase();
+      const mimeMap = {
+        '.wav': 'audio/wav',
+        '.mp3': 'audio/mpeg',
+        '.m4a': 'audio/mp4',
+        '.ogg': 'audio/ogg',
+        '.webm': 'audio/webm',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.gif': 'image/gif',
+        '.webp': 'image/webp',
+        '.svg': 'image/svg+xml',
+      };
+      const contentType = mimeMap[ext] || 'application/octet-stream';
+      const stat = fs.statSync(fullPath);
+      const fileSize = stat.size;
+      const rangeHeader = request.headers.get('range');
+
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+        if (match) {
+          const start = match[1] ? parseInt(match[1], 10) : 0;
+          const end = match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
+          if (start >= fileSize || start > end) {
+            return new Response(null, {
+              status: 416,
+              headers: { 'Content-Range': `bytes */${fileSize}` },
+            });
+          }
+          const chunkSize = end - start + 1;
+          const buf = Buffer.alloc(chunkSize);
+          const fd = fs.openSync(fullPath, 'r');
+          try {
+            fs.readSync(fd, buf, 0, chunkSize, start);
+          } finally {
+            fs.closeSync(fd);
+          }
+          return new Response(buf, {
+            status: 206,
+            headers: {
+              'Content-Type': contentType,
+              'Content-Length': String(chunkSize),
+              'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+              'Accept-Ranges': 'bytes',
+            },
+          });
+        }
+      }
+
+      const data = fs.readFileSync(fullPath);
+      return new Response(data, {
+        status: 200,
+        headers: {
+          'Content-Type': contentType,
+          'Content-Length': String(fileSize),
+          'Accept-Ranges': 'bytes',
+        },
+      });
     } catch {
       return new Response('Bad Request', { status: 400 });
     }
@@ -1436,6 +1496,11 @@ ipcMain.handle('ai:getSettings', () => {
   const codexPath = findBinary('codex');
   const geminiCliPath = findBinary('gemini');
   const claudePath = findBinary('claude');
+  // Browser Web Speech API is unavailable in Electron; auto-migrate to 'gemini'
+  if (config.ai?.dictationEngine === 'browser') {
+    config.ai.dictationEngine = 'gemini';
+    saveConfig();
+  }
   return {
     ...DEFAULT_AI_CONFIG,
     ...(config.ai || {}),
