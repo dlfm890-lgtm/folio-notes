@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FilePlus2, Database, ArrowUpCircle, ExternalLink, X } from 'lucide-react';
+import { FilePlus2, Database, ArrowUpCircle, ExternalLink, X, Plus, Columns2, Minimize2 } from 'lucide-react';
 import { AISettings, CloudStatus, ItemProps, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from './types';
 import { DEFAULT_STATUSES, PAGE_TEMPLATES, THEME_PRESETS } from './constants/presets';
 import { blocksToMarkdown, markdownToBlocks } from './utils/markdown';
@@ -22,6 +22,7 @@ import { AgentBridgeModal } from './components/AgentBridgeModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { UpdateModal } from './components/UpdateModal';
 import { NewNoteModal, CreateCategorizedNotePayload } from './components/NewNoteModal';
+import { FindReplaceBar } from './components/FindReplaceBar';
 
 const ONBOARDING_STORAGE_KEY = 'folio_onboarding_seen_v1';
 
@@ -36,6 +37,12 @@ export const App: React.FC = () => {
   const [pages, setPages] = useState<PageDoc[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
   const [activePageId, setActivePageId] = useState<string | null>(null);
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
+  const [navHistory, setNavHistory] = useState<string[]>([]);
+  const [navIndex, setNavIndex] = useState<number>(-1);
+  const [splitPageId, setSplitPageId] = useState<string | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
   const [vaultInfo, setVaultInfo] = useState<VaultInfo>({
     vaultPath: '',
     vaultName: 'FolioVault',
@@ -638,15 +645,161 @@ export const App: React.FC = () => {
     showToast(`${todayStr} 데일리 노트를 열었습니다.`);
   }, [pages, showToast]);
 
+  // Keep tabs & navigation history synchronized with activePageId
+  const navigateToPage = useCallback((id: string, recordHistory = true) => {
+    setActivePageId(id);
+    setShowRawMarkdown(false);
+    setOpenTabIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    if (recordHistory) {
+      setNavHistory((prev) => {
+        const truncated = prev.slice(0, navIndex + 1);
+        if (truncated[truncated.length - 1] === id) return truncated;
+        const next = [...truncated, id].slice(-40);
+        setNavIndex(next.length - 1);
+        return next;
+      });
+    }
+  }, [navIndex]);
+
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
+
+  const handleGoBack = useCallback(() => {
+    if (navIndex <= 0) return;
+    const nextIdx = navIndex - 1;
+    const targetId = navHistory[nextIdx];
+    if (targetId) {
+      setNavIndex(nextIdx);
+      navigateToPage(targetId, false);
+    }
+  }, [navIndex, navHistory, navigateToPage]);
+
+  const handleGoForward = useCallback(() => {
+    if (navIndex < 0 || navIndex >= navHistory.length - 1) return;
+    const nextIdx = navIndex + 1;
+    const targetId = navHistory[nextIdx];
+    if (targetId) {
+      setNavIndex(nextIdx);
+      navigateToPage(targetId, false);
+    }
+  }, [navIndex, navHistory, navigateToPage]);
+
+  const handleCloseTab = useCallback(
+    (tabId: string) => {
+      setOpenTabIds((prev) => {
+        const next = prev.filter((id) => id !== tabId);
+        if (activePageId === tabId) {
+          const fallback = next[next.length - 1] || pages.find((p) => !p.isTrashed && p.id !== tabId)?.id || null;
+          setActivePageId(fallback);
+        }
+        return next;
+      });
+    },
+    [activePageId, pages]
+  );
+
+  const handleToggleSplit = useCallback(() => {
+    if (splitPageId) {
+      setSplitPageId(null);
+      return;
+    }
+    const candidate =
+      openTabIds.find((id) => id !== activePageId) ||
+      pages.find((p) => !p.isTrashed && p.id !== activePageId)?.id ||
+      activePageId;
+    if (candidate) setSplitPageId(candidate);
+  }, [splitPageId, openTabIds, activePageId, pages]);
+
+  // Ensure initial activePageId is added to openTabIds & navHistory
+  useEffect(() => {
+    if (!activePageId) return;
+    setOpenTabIds((prev) => (prev.includes(activePageId) ? prev : [...prev, activePageId]));
+    setNavHistory((prev) => {
+      if (prev.length === 0) {
+        setNavIndex(0);
+        return [activePageId];
+      }
+      return prev;
+    });
+  }, [activePageId]);
+
+  const handleBulkMoveToFolder = useCallback(
+    (pageIds: string[], folderPath: string) => {
+      for (const id of pageIds) {
+        updatePageById(id, { folder: folderPath });
+      }
+      showToast(`${pageIds.length}개 노트를 ${folderPath ? `/${folderPath}` : '루트'} 폴더로 이동했습니다.`);
+    },
+    [updatePageById, showToast]
+  );
+
+  const handleBulkAddTag = useCallback(
+    (pageIds: string[], rawTag: string) => {
+      const clean = rawTag.replace(/^#/, '').trim();
+      if (!clean) return;
+      const idSet = new Set(pageIds);
+      pages.forEach((p) => {
+        if (!idSet.has(p.id) || p.isTrashed) return;
+        if ((p.content || '').includes(`#${clean}`)) return;
+        const nextContent = p.content.trim() ? `#${clean}\n\n${p.content}` : `#${clean}\n`;
+        updatePageById(p.id, { content: nextContent });
+      });
+      showToast(`${pageIds.length}개 노트에 #${clean} 태그를 추가했습니다.`);
+    },
+    [pages, updatePageById, showToast]
+  );
+
+  const handleBulkFavorite = useCallback(
+    (pageIds: string[]) => {
+      for (const id of pageIds) {
+        updatePageById(id, { isFavorite: true });
+      }
+      showToast(`${pageIds.length}개 노트를 즐겨찾기에 추가했습니다.`);
+    },
+    [updatePageById, showToast]
+  );
+
+  const handleBulkTrash = useCallback(
+    async (pageIds: string[]) => {
+      const idSet = new Set(pageIds);
+      const targets = pages.filter((p) => idSet.has(p.id) && !p.isTrashed);
+      for (const p of targets) {
+        await handleTrashPage(p);
+      }
+      setOpenTabIds((prev) => prev.filter((id) => !idSet.has(id)));
+      if (splitPageId && idSet.has(splitPageId)) setSplitPageId(null);
+      showToast(`${targets.length}개 노트를 휴지통으로 이동했습니다.`);
+    },
+    [pages, handleTrashPage, splitPageId, showToast]
+  );
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '\\') {
+        e.preventDefault();
+        handleToggleSplit();
       } else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
         e.preventDefault();
         setSidebarOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key === '[') {
+        e.preventDefault();
+        handleGoBack();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === ']') {
+        e.preventDefault();
+        handleGoForward();
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setFocusMode((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setFindOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'w' && openTabIds.length > 1 && activePageId) {
+        e.preventDefault();
+        handleCloseTab(activePageId);
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
         e.preventDefault();
         handleToggleTheme();
@@ -683,7 +836,19 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleTheme, handleCreatePage, handleOpenDailyNote, pages, activePageId, showToast]);
+  }, [
+    handleToggleTheme,
+    handleCreatePage,
+    handleOpenDailyNote,
+    handleToggleSplit,
+    handleGoBack,
+    handleGoForward,
+    handleCloseTab,
+    openTabIds.length,
+    pages,
+    activePageId,
+    showToast,
+  ]);
 
   // Sidebar drag resize
   const handleResizeStart = (e: React.MouseEvent) => {
@@ -970,7 +1135,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
-      {sidebarOpen && (
+      {sidebarOpen && !focusMode && (
         <Sidebar
           pages={pages}
           folders={folders}
@@ -981,10 +1146,7 @@ export const App: React.FC = () => {
           isDark={isDark}
           themeMode={themeMode}
           onResizeStart={handleResizeStart}
-          onSelectPage={(id) => {
-            setActivePageId(id);
-            setShowRawMarkdown(false);
-          }}
+          onSelectPage={(id) => navigateToPage(id)}
           onOpenDailyNote={handleOpenDailyNote}
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenCloudSync={() => setCloudOpen(true)}
@@ -1017,6 +1179,10 @@ export const App: React.FC = () => {
           onReparentPage={(pageId, newParentId) =>
             updatePageById(pageId, { parentId: newParentId })
           }
+          onBulkMoveToFolder={handleBulkMoveToFolder}
+          onBulkAddTag={handleBulkAddTag}
+          onBulkFavorite={handleBulkFavorite}
+          onBulkTrash={handleBulkTrash}
           onOpenSearch={() => setSearchOpen(true)}
           onImportMarkdown={handleImportMarkdown}
           onExportMarkdown={handleExportMarkdown}
@@ -1056,40 +1222,102 @@ export const App: React.FC = () => {
             </div>
           </div>
         )}
-        <TopBar
-          sidebarOpen={sidebarOpen}
-          onToggleSidebar={() => setSidebarOpen((v) => !v)}
-          page={activePage}
-          breadcrumbs={breadcrumbs}
-          onSelectPage={(id) => {
-            setActivePageId(id);
-            setShowRawMarkdown(false);
-          }}
-          saveStatus={saveStatus}
-          showRawMarkdown={showRawMarkdown}
-          onToggleRawMarkdown={() => setShowRawMarkdown((v) => !v)}
-          dictationOpen={dictationOpen}
-          onToggleDictation={() => setDictationOpen((v) => !v)}
-          aiOpen={aiOpen}
-          onToggleAI={() => setAiOpen((v) => !v)}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onOpenHistory={() => setHistoryOpen(true)}
-          onExportPDF={async () => {
-            if (!activePage) return;
-            const res = await storage.exportPDF(activePage.title || '제목 없음');
-            if (res) showToast('PDF 파일로 내보냈습니다.');
-          }}
-          onUpdatePageStyle={(patch) => activePage && updatePageById(activePage.id, patch)}
-          onToggleFavorite={() =>
-            activePage &&
-            updatePageById(activePage.id, { isFavorite: !activePage.isFavorite })
-          }
-          onExportMarkdown={() => activePage && handleExportMarkdown(activePage)}
-          onOpenInFinder={() => storage.openInFinder(activePage?.filePath)}
-          onTrashPage={() => activePage && handleTrashPage(activePage)}
-        />
+        {!focusMode ? (
+          <TopBar
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen((v) => !v)}
+            canGoBack={canGoBack}
+            canGoForward={canGoForward}
+            onGoBack={handleGoBack}
+            onGoForward={handleGoForward}
+            splitOpen={Boolean(splitPageId)}
+            onToggleSplit={handleToggleSplit}
+            focusMode={focusMode}
+            onToggleFocusMode={() => setFocusMode((v) => !v)}
+            onOpenFind={() => setFindOpen((v) => !v)}
+            page={activePage}
+            breadcrumbs={breadcrumbs}
+            onSelectPage={(id) => navigateToPage(id)}
+            saveStatus={saveStatus}
+            showRawMarkdown={showRawMarkdown}
+            onToggleRawMarkdown={() => setShowRawMarkdown((v) => !v)}
+            dictationOpen={dictationOpen}
+            onToggleDictation={() => setDictationOpen((v) => !v)}
+            aiOpen={aiOpen}
+            onToggleAI={() => setAiOpen((v) => !v)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenHistory={() => setHistoryOpen(true)}
+            onExportPDF={async () => {
+              if (!activePage) return;
+              const res = await storage.exportPDF(activePage.title || '제목 없음');
+              if (res) showToast('PDF 파일로 내보냈습니다.');
+            }}
+            onUpdatePageStyle={(patch) => activePage && updatePageById(activePage.id, patch)}
+            onToggleFavorite={() =>
+              activePage &&
+              updatePageById(activePage.id, { isFavorite: !activePage.isFavorite })
+            }
+            onExportMarkdown={() => activePage && handleExportMarkdown(activePage)}
+            onOpenInFinder={() => storage.openInFinder(activePage?.filePath)}
+            onTrashPage={() => activePage && handleTrashPage(activePage)}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setFocusMode(false)}
+            className="fixed top-3 right-4 z-50 px-3 py-1.5 rounded-full bg-[var(--bg-elevated)]/90 border border-[var(--border-subtle)] shadow-lg text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1.5"
+          >
+            <Minimize2 size={13} />
+            집중 모드 해제
+          </button>
+        )}
 
-        <main className="flex-1 overflow-y-auto">
+        {/* Multi-Tab Bar (shown when 2+ tabs are open) */}
+        {!focusMode && openTabIds.length > 1 && (
+          <div className="flex items-center gap-1 px-2.5 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 overflow-x-auto shrink-0 text-[12px]">
+            {openTabIds.map((tabId) => {
+              const tabPage = pages.find((p) => p.id === tabId && !p.isTrashed);
+              if (!tabPage) return null;
+              const isCurrent = tabId === activePageId;
+              return (
+                <div
+                  key={`tab-${tabId}`}
+                  onClick={() => navigateToPage(tabId)}
+                  className={`group flex items-center gap-1.5 px-2.5 py-1 rounded-md cursor-pointer max-w-[180px] shrink-0 transition-colors ${
+                    isCurrent
+                      ? 'bg-[var(--bg-primary)] text-[var(--text-primary)] font-medium shadow-sm border border-[var(--border-subtle)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span className="text-[12px] shrink-0">{tabPage.icon || '📄'}</span>
+                  <span className="truncate">{tabPage.title || '제목 없음'}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCloseTab(tabId);
+                    }}
+                    className="p-0.5 rounded hover:bg-[var(--bg-active)] opacity-60 hover:opacity-100 shrink-0"
+                    title="탭 닫기"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setNewNoteModal({ open: true })}
+              className="p-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] shrink-0"
+              title="새 탭으로 노트 만들기"
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+        <main className="flex-1 overflow-y-auto min-w-0">
           {!activePage ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-6">
               <div className="text-5xl mb-4">✨</div>
@@ -1171,7 +1399,96 @@ export const App: React.FC = () => {
             </div>
           )}
         </main>
+
+        {/* Secondary Split View Pane */}
+        {splitPageId && (() => {
+          const splitPage = pages.find((p) => p.id === splitPageId && !p.isTrashed);
+          if (!splitPage) return null;
+          const splitChildren = pages
+            .filter((p) => !p.isTrashed && p.parentId === splitPage.id)
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          return (
+            <aside className="w-[46%] min-w-[340px] border-l border-[var(--border-subtle)] bg-[var(--bg-primary)] flex flex-col overflow-hidden">
+              <div className="h-9 px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/60 flex items-center justify-between gap-2 shrink-0 text-[12px]">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <Columns2 size={13} className="text-blue-500 shrink-0" />
+                  <select
+                    value={splitPage.id}
+                    onChange={(e) => setSplitPageId(e.target.value)}
+                    className="flex-1 min-w-0 bg-transparent outline-none font-medium truncate"
+                  >
+                    {pages
+                      .filter((p) => !p.isTrashed)
+                      .map((p) => (
+                        <option key={`sp-${p.id}`} value={p.id}>
+                          {p.icon || '📄'} {p.title || '제목 없음'}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSplitPageId(null)}
+                  className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
+                  title="분할 보기 닫기"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto">
+                <PageHeader
+                  page={splitPage}
+                  parentDatabase={null}
+                  folders={folders}
+                  compact
+                  onUpdatePage={(patch) => updatePageById(splitPage.id, patch)}
+                />
+                {splitPage.type === 'database' ? (
+                  <DatabaseView
+                    database={splitPage}
+                    items={splitChildren}
+                    onUpdateDatabase={(patch) => updatePageById(splitPage.id, patch)}
+                    onCreateItem={(initialProps) =>
+                      handleCreatePage(splitPage.id, 'page', initialProps)
+                    }
+                    onUpdateItem={(itemId, patch) => updatePageById(itemId, patch)}
+                    onTrashItem={handleTrashPage}
+                    onOpenFullPage={(itemId) => setSplitPageId(itemId)}
+                  />
+                ) : (
+                  <BlockEditor
+                    pageId={splitPage.id}
+                    markdown={splitPage.content}
+                    allPages={pages}
+                    childPages={splitChildren}
+                    fontStyle={splitPage.fontStyle}
+                    compact
+                    onChangeMarkdown={(content) => updatePageById(splitPage.id, { content })}
+                    onCreateSubpage={() => handleCreatePage(splitPage.id, 'page')}
+                    onSelectPage={(id) => setSplitPageId(id)}
+                    onOpenWikiLink={handleOpenWikiLink}
+                    onStartDictation={() => setDictationOpen(true)}
+                    onOpenAI={() => setAiOpen(true)}
+                  />
+                )}
+              </div>
+            </aside>
+          );
+        })()}
+        </div>
       </div>
+
+      {/* In-Page Find & Replace Bar (Cmd+F) */}
+      <FindReplaceBar
+        open={findOpen}
+        content={activePage?.content || ''}
+        onClose={() => setFindOpen(false)}
+        onReplaceContent={(nextContent, count) => {
+          if (!activePage) return;
+          updatePageById(activePage.id, { content: nextContent });
+          showToast(`${count}개의 일치 항목을 바꿨습니다.`);
+        }}
+      />
 
       {/* Right AI Assistant Drawer (Gemini & Codex) */}
       <AIAssistantPanel

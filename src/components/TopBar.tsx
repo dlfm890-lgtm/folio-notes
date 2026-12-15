@@ -15,6 +15,11 @@ import {
   Type,
   History,
   FileDown,
+  ArrowLeft,
+  ArrowRight,
+  Columns2,
+  Maximize2,
+  Search,
 } from 'lucide-react';
 import { PageDoc, PageFontStyle } from '../types';
 import { fmtShortcut, isWindowsPlatform } from '../utils/platform';
@@ -22,6 +27,15 @@ import { fmtShortcut, isWindowsPlatform } from '../utils/platform';
 interface TopBarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  onGoBack: () => void;
+  onGoForward: () => void;
+  splitOpen: boolean;
+  onToggleSplit: () => void;
+  focusMode: boolean;
+  onToggleFocusMode: () => void;
+  onOpenFind: () => void;
   page: PageDoc | null;
   breadcrumbs: PageDoc[];
   onSelectPage: (id: string) => void;
@@ -45,6 +59,15 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   sidebarOpen,
   onToggleSidebar,
+  canGoBack,
+  canGoForward,
+  onGoBack,
+  onGoForward,
+  splitOpen,
+  onToggleSplit,
+  focusMode,
+  onToggleFocusMode,
+  onOpenFind,
   page,
   breadcrumbs,
   onSelectPage,
@@ -104,6 +127,27 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <PanelLeft size={15} />
         </button>
+
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            disabled={!canGoBack}
+            onClick={onGoBack}
+            className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
+            title={`뒤로 가기 (${fmtShortcut('Cmd+[')})`}
+          >
+            <ArrowLeft size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={!canGoForward}
+            onClick={onGoForward}
+            className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
+            title={`앞으로 가기 (${fmtShortcut('Cmd+]')})`}
+          >
+            <ArrowRight size={14} />
+          </button>
+        </div>
 
         {breadcrumbs.length > 0 && (
           <nav className="flex items-center gap-0.5 text-[13px] min-w-0 overflow-hidden ml-1">
@@ -185,6 +229,41 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
 
           <div className="w-px h-4 bg-[var(--border-subtle)] mx-0.5" />
+
+          <button
+            type="button"
+            onClick={onOpenFind}
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            title={`문서 내 찾기/바꾸기 (${fmtShortcut('Cmd+F')})`}
+          >
+            <Search size={14} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleSplit}
+            className={`p-1.5 rounded-md transition-colors ${
+              splitOpen
+                ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title={`좌우 2분할 보기 (${fmtShortcut('Cmd+Shift+\\')})`}
+          >
+            <Columns2 size={14} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleFocusMode}
+            className={`p-1.5 rounded-md transition-colors ${
+              focusMode
+                ? 'bg-violet-500/15 text-violet-600 dark:text-violet-400'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title={`집중 모드 (${fmtShortcut('Cmd+Shift+F')})`}
+          >
+            <Maximize2 size={14} />
+          </button>
 
           <button
             type="button"

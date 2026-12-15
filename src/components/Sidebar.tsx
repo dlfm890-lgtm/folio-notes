@@ -29,6 +29,10 @@ import {
   BookOpen,
   Bot,
   ArrowUpCircle,
+  CheckSquare,
+  Square,
+  FolderInput,
+  Tag,
 } from 'lucide-react';
 import { CloudStatus, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from '../types';
 import { THEME_PRESETS } from '../constants/presets';
@@ -68,6 +72,10 @@ interface SidebarProps {
   onRestorePage: (page: PageDoc) => void;
   onDeleteForever: (pageId: string) => void;
   onReparentPage: (pageId: string, newParentId: string | null) => void;
+  onBulkMoveToFolder: (pageIds: string[], folderPath: string) => void;
+  onBulkAddTag: (pageIds: string[], tag: string) => void;
+  onBulkFavorite: (pageIds: string[]) => void;
+  onBulkTrash: (pageIds: string[]) => void;
   onOpenSearch: () => void;
   onImportMarkdown: () => void;
   onExportMarkdown: (page: PageDoc) => void;
@@ -109,6 +117,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRestorePage,
   onDeleteForever,
   onReparentPage,
+  onBulkMoveToFolder,
+  onBulkAddTag,
+  onBulkFavorite,
+  onBulkTrash,
   onOpenSearch,
   onImportMarkdown,
   onExportMarkdown,
@@ -125,6 +137,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [menuPageId, setMenuPageId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedPageIds, setSelectedPageIds] = useState<Set<string>>(new Set());
+  const [lastSelectedPageId, setLastSelectedPageId] = useState<string | null>(null);
+  const [bulkFolderOpen, setBulkFolderOpen] = useState(false);
+  const [bulkTagOpen, setBulkTagOpen] = useState(false);
+  const [bulkTagText, setBulkTagText] = useState('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -510,14 +528,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
               setDraggedId(null);
               setDragOverId(null);
             }}
-            onClick={() => onSelectPage(page.id)}
+            onClick={(e) => {
+              if (e.shiftKey && lastSelectedPageId) {
+                e.preventDefault();
+                const ordered = activePages.map((p) => p.id);
+                const i1 = ordered.indexOf(lastSelectedPageId);
+                const i2 = ordered.indexOf(page.id);
+                if (i1 !== -1 && i2 !== -1) {
+                  const [start, end] = i1 < i2 ? [i1, i2] : [i2, i1];
+                  setSelectedPageIds((prev) => {
+                    const next = new Set(prev);
+                    for (let idx = start; idx <= end; idx++) next.add(ordered[idx]);
+                    return next;
+                  });
+                  return;
+                }
+              }
+              if (e.metaKey || e.ctrlKey || multiSelectMode) {
+                e.preventDefault();
+                setSelectedPageIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(page.id)) next.delete(page.id);
+                  else next.add(page.id);
+                  return next;
+                });
+                setLastSelectedPageId(page.id);
+                return;
+              }
+              setLastSelectedPageId(page.id);
+              onSelectPage(page.id);
+            }}
             style={{ paddingLeft: `${8 + depth * 15}px` }}
             className={`group relative flex items-center gap-1 pr-2 py-[5px] mx-1.5 rounded-md cursor-pointer text-[13.5px] select-none transition-colors ${
-              isActive
+              selectedPageIds.has(page.id)
+                ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300 font-medium ring-1 ring-blue-500/40'
+                : isActive
                 ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
                 : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-hover)]'
             } ${isDragTarget ? 'ring-2 ring-blue-500/70 bg-blue-500/10' : ''}`}
           >
+            {(multiSelectMode || selectedPageIds.size > 0) && (
+              <span
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedPageIds((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(page.id)) next.delete(page.id);
+                    else next.add(page.id);
+                    return next;
+                  });
+                  setLastSelectedPageId(page.id);
+                }}
+                className="shrink-0 text-blue-500 mr-0.5"
+              >
+                {selectedPageIds.has(page.id) ? <CheckSquare size={14} /> : <Square size={14} className="text-[var(--text-muted)]" />}
+              </span>
+            )}
             <button
               type="button"
               onClick={(e) => {
@@ -881,14 +947,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               개인 페이지
             </span>
-            <button
-              type="button"
-              onClick={() => onCreatePage(null, 'page')}
-              className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              title="최상위 페이지 추가"
-            >
-              <Plus size={13} />
-            </button>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (multiSelectMode || selectedPageIds.size > 0) {
+                    setMultiSelectMode(false);
+                    setSelectedPageIds(new Set());
+                    setBulkFolderOpen(false);
+                    setBulkTagOpen(false);
+                  } else {
+                    setMultiSelectMode(true);
+                  }
+                }}
+                className={`px-1.5 py-0.5 rounded text-[10.5px] flex items-center gap-1 transition-colors ${
+                  multiSelectMode || selectedPageIds.size > 0
+                    ? 'bg-blue-600 text-white font-medium'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+                title="다중 선택 모드 (또는 Cmd/Ctrl+클릭, Shift+클릭)"
+              >
+                <CheckSquare size={11} />
+                {selectedPageIds.size > 0 ? `${selectedPageIds.size}선택` : '선택'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onCreatePage(null, 'page')}
+                className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                title="최상위 페이지 추가"
+              >
+                <Plus size={13} />
+              </button>
+            </div>
           </div>
           <div className="space-y-0.5">{renderTree('__root__', 0)}</div>
         </div>
@@ -995,6 +1085,159 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
       </div>
+
+      {/* Bulk Actions Bar when 1+ pages selected */}
+      {selectedPageIds.size > 0 && (
+        <div className="mx-2 mb-1.5 p-2 rounded-xl border border-blue-500/35 bg-blue-500/10 space-y-2 text-[11.5px] animate-folio-fade-up">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-blue-700 dark:text-blue-300">
+              {selectedPageIds.size}개 노트 선택됨
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedPageIds(new Set(activePages.map((p) => p.id)))}
+                className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                전체
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPageIds(new Set());
+                  setMultiSelectMode(false);
+                  setBulkFolderOpen(false);
+                  setBulkTagOpen(false);
+                }}
+                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                해제
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setBulkFolderOpen((v) => !v);
+                setBulkTagOpen(false);
+              }}
+              className="flex flex-col items-center gap-0.5 py-1.5 rounded-lg bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10.5px]"
+              title="선택한 노트를 폴더로 일괄 이동"
+            >
+              <FolderInput size={13} className="text-blue-500" />
+              <span>이동</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBulkTagOpen((v) => !v);
+                setBulkFolderOpen(false);
+              }}
+              className="flex flex-col items-center gap-0.5 py-1.5 rounded-lg bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10.5px]"
+              title="선택한 노트에 #태그 일괄 추가"
+            >
+              <Tag size={13} className="text-emerald-500" />
+              <span>태그</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onBulkFavorite(Array.from(selectedPageIds));
+                setSelectedPageIds(new Set());
+                setMultiSelectMode(false);
+              }}
+              className="flex flex-col items-center gap-0.5 py-1.5 rounded-lg bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[10.5px]"
+              title="선택한 노트 즐겨찾기 추가"
+            >
+              <Star size={13} className="text-amber-500" />
+              <span>즐겨찾기</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onBulkTrash(Array.from(selectedPageIds));
+                setSelectedPageIds(new Set());
+                setMultiSelectMode(false);
+              }}
+              className="flex flex-col items-center gap-0.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[10.5px]"
+              title="선택한 노트 휴지통으로 일괄 삭제"
+            >
+              <Trash2 size={13} />
+              <span>삭제</span>
+            </button>
+          </div>
+
+          {bulkFolderOpen && (
+            <div className="max-h-32 overflow-y-auto rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] p-1 space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onBulkMoveToFolder(Array.from(selectedPageIds), '');
+                  setSelectedPageIds(new Set());
+                  setMultiSelectMode(false);
+                  setBulkFolderOpen(false);
+                }}
+                className="w-full text-left px-2 py-1 rounded hover:bg-[var(--bg-hover)] text-[11.5px]"
+              >
+                📁 보관함 루트 (/)
+              </button>
+              {folders.map((f) => (
+                <button
+                  key={`bulk-f-${f}`}
+                  type="button"
+                  onClick={() => {
+                    onBulkMoveToFolder(Array.from(selectedPageIds), f);
+                    setSelectedPageIds(new Set());
+                    setMultiSelectMode(false);
+                    setBulkFolderOpen(false);
+                  }}
+                  className="w-full text-left px-2 py-1 rounded hover:bg-[var(--bg-hover)] text-[11.5px] truncate"
+                >
+                  📁 /{f}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {bulkTagOpen && (
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                autoFocus
+                value={bulkTagText}
+                onChange={(e) => setBulkTagText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && bulkTagText.trim()) {
+                    onBulkAddTag(Array.from(selectedPageIds), bulkTagText.trim());
+                    setBulkTagText('');
+                    setBulkTagOpen(false);
+                    setSelectedPageIds(new Set());
+                    setMultiSelectMode(false);
+                  }
+                }}
+                placeholder="#태그 입력 후 Enter"
+                className="flex-1 min-w-0 px-2 py-1 rounded bg-[var(--bg-primary)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 text-[11.5px]"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!bulkTagText.trim()) return;
+                  onBulkAddTag(Array.from(selectedPageIds), bulkTagText.trim());
+                  setBulkTagText('');
+                  setBulkTagOpen(false);
+                  setSelectedPageIds(new Set());
+                  setMultiSelectMode(false);
+                }}
+                className="px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-medium shrink-0"
+              >
+                적용
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Footer: Guide, Cloud Sync, Trash, Vault Switch & Theme */}
       <div className="p-2 border-t border-[var(--border-subtle)] space-y-0.5">
