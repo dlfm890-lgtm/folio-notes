@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Zap, X, CornerDownLeft } from 'lucide-react';
+import { fmtShortcut } from '../utils/platform';
 
 interface QuickCaptureModalProps {
   open: boolean;
@@ -45,7 +46,7 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
             <Zap size={15} className="text-amber-500" />
             <span>빠른 메모 → 오늘의 노트</span>
             <kbd className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] text-[var(--text-muted)] font-mono">
-              ⌥⇧N
+              {fmtShortcut('⌥⇧N')}
             </kbd>
           </div>
           <button
@@ -72,7 +73,7 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
                 submit();
               }
             }}
-            placeholder="떠오른 생각, 할 일, 링크를 바로 적어두세요... (Cmd+Enter로 저장)"
+            placeholder={`떠오른 생각, 할 일, 링크를 바로 적어두세요... (${fmtShortcut('Cmd+Enter')}로 저장)`}
             className="w-full bg-transparent outline-none text-[14.5px] leading-relaxed resize-none placeholder:text-[var(--text-muted)]/60"
           />
         </div>
@@ -86,7 +87,7 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
             className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-40"
           >
             <CornerDownLeft size={13} />
-            저장 (⌘↵)
+            저장 ({fmtShortcut('⌘↵')})
           </button>
         </div>
       </div>

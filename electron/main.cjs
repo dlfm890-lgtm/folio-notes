@@ -68,11 +68,16 @@ function getExtendedPath() {
     process.platform === 'win32'
       ? [
           path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'npm'),
+          path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'pnpm'),
           path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Programs', 'Git', 'cmd'),
+          path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Programs', 'nodejs'),
+          process.env.NVM_SYMLINK || '',
           'C:\\Program Files\\Git\\cmd',
           'C:\\Program Files\\nodejs',
+          path.join(home, '.npm-global'),
+          path.join(home, '.cargo', 'bin'),
           path.join(home, '.local', 'bin'),
-        ]
+        ].filter(Boolean)
       : [
           path.join(home, '.local', 'bin'),
           '/opt/homebrew/bin',
@@ -1097,6 +1102,36 @@ async function runGeminiAI({ prompt, context, pageTitle, model }) {
   throw new Error(lastErr?.message || 'Gemini로부터 텍스트 응답을 받지 못했습니다.');
 }
 
+function quoteWinCmdArg(arg) {
+  const s = String(arg);
+  if (!s || /[\s"&|<>^()]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function spawnCli(binPath, args, opts = {}) {
+  const baseOpts = {
+    env: { ...process.env, PATH: getExtendedPath() },
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+    ...opts,
+  };
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(binPath)) {
+    const comspec = process.env.ComSpec || 'cmd.exe';
+    const cmdLine = `"${binPath}" ${args.map(quoteWinCmdArg).join(' ')}`;
+    return spawn(comspec, ['/d', '/s', '/c', `"${cmdLine}"`], {
+      ...baseOpts,
+      shell: false,
+      windowsVerbatimArguments: true,
+    });
+  }
+  return spawn(binPath, args, {
+    ...baseOpts,
+    shell: false,
+  });
+}
+
 function runCodexCLI({ prompt, context, pageTitle, model }) {
   return new Promise((resolve, reject) => {
     const codexBin = findBinary('codex');
@@ -1116,7 +1151,6 @@ function runCodexCLI({ prompt, context, pageTitle, model }) {
     const args = [
       'exec',
       '--skip-git-repo-check',
-      '--ephemeral',
       '--sandbox',
       'read-only',
       '--color',
@@ -1137,11 +1171,8 @@ function runCodexCLI({ prompt, context, pageTitle, model }) {
       ? `당신은 개인용 마크다운 노트 앱 Folio에 연동된 Codex 어시스턴트입니다. 아래 현재 페이지 내용을 참고해 깔끔한 마크다운으로 답변해 주세요.\n\n[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[요청]:\n${prompt}`
       : `당신은 개인용 마크다운 노트 앱 Folio에 연동된 Codex 어시스턴트입니다. 깔끔한 마크다운으로 답변해 주세요.\n\n[요청]:\n${prompt}`;
 
-    const child = spawn(codexBin, args, {
-      env: { ...process.env, PATH: getExtendedPath() },
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: process.platform === 'win32',
-      windowsHide: true,
+    const child = spawnCli(codexBin, args, {
+      cwd: config.vaultPath || process.cwd(),
     });
 
     let stdout = '';
@@ -1197,6 +1228,7 @@ function runCodexCLI({ prompt, context, pageTitle, model }) {
       reject(new Error(`Codex CLI 오류: ${errMsg}`));
     });
 
+    child.stdin.on('error', () => {});
     child.stdin.write(fullPrompt);
     child.stdin.end();
   });
@@ -1263,12 +1295,8 @@ function runClaudeCLI({ prompt, context, pageTitle, model }) {
       ? `당신은 개인용 마크다운 노트 앱 Folio에 연동된 Claude 어시스턴트입니다. 아래 현재 페이지 내용을 참고해 깔끔한 마크다운으로 답변해 주세요.\n\n[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[요청]:\n${prompt}`
       : `당신은 개인용 마크다운 노트 앱 Folio에 연동된 Claude 어시스턴트입니다. 깔끔한 마크다운으로 답변해 주세요.\n\n[요청]:\n${prompt}`;
 
-    const child = spawn(claudeBin, args, {
+    const child = spawnCli(claudeBin, args, {
       cwd: config.vaultPath || process.cwd(),
-      env: { ...process.env, PATH: getExtendedPath() },
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: process.platform === 'win32',
-      windowsHide: true,
     });
 
     let stdout = '';
@@ -1305,6 +1333,7 @@ function runClaudeCLI({ prompt, context, pageTitle, model }) {
       reject(new Error(`Claude CLI 오류: ${errMsg}`));
     });
 
+    child.stdin.on('error', () => {});
     child.stdin.write(fullPrompt);
     child.stdin.end();
   });

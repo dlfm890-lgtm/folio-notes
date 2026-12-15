@@ -32,6 +32,7 @@ import {
   SlashCommandItem,
 } from '../constants/presets';
 import { storage } from '../utils/storage';
+import { fmtShortcut } from '../utils/platform';
 import { InlineMarkdown } from './InlineMarkdown';
 
 interface BlockEditorProps {
@@ -1092,7 +1093,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
             type="button"
             onClick={() => applyInlineFormat(formatBar.blockId, '**', '**', formatBar.start, formatBar.end)}
             className="p-1.5 rounded hover:bg-[var(--bg-hover)]"
-            title="굵게 (Cmd+B)"
+            title={`굵게 (${fmtShortcut('Cmd+B')})`}
           >
             <Bold size={14} />
           </button>
@@ -1100,7 +1101,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
             type="button"
             onClick={() => applyInlineFormat(formatBar.blockId, '*', '*', formatBar.start, formatBar.end)}
             className="p-1.5 rounded hover:bg-[var(--bg-hover)]"
-            title="기울임 (Cmd+I)"
+            title={`기울임 (${fmtShortcut('Cmd+I')})`}
           >
             <Italic size={14} />
           </button>
@@ -1108,7 +1109,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
             type="button"
             onClick={() => applyInlineFormat(formatBar.blockId, '~~', '~~', formatBar.start, formatBar.end)}
             className="p-1.5 rounded hover:bg-[var(--bg-hover)]"
-            title="취소선 (Cmd+Shift+S)"
+            title={`취소선 (${fmtShortcut('Cmd+Shift+S')})`}
           >
             <Strikethrough size={14} />
           </button>
@@ -1116,7 +1117,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
             type="button"
             onClick={() => applyInlineFormat(formatBar.blockId, '`', '`', formatBar.start, formatBar.end)}
             className="p-1.5 rounded hover:bg-[var(--bg-hover)]"
-            title="인라인 코드 (Cmd+E)"
+            title={`인라인 코드 (${fmtShortcut('Cmd+E')})`}
           >
             <Code size={14} />
           </button>
@@ -1397,7 +1398,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                         type="button"
                         onClick={() => updateBlock(block.id, { collapsed: !block.collapsed })}
                         className="mt-[5px] w-4 h-4 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] shrink-0"
-                        title="하위 항목 접기/펼치기 (Cmd+.)"
+                        title={`하위 항목 접기/펼치기 (${fmtShortcut('Cmd+.')})`}
                       >
                         {block.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                       </button>
@@ -1447,7 +1448,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                         type="button"
                         onClick={() => updateBlock(block.id, { collapsed: !block.collapsed })}
                         className="mt-[5px] w-4 h-4 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] shrink-0"
-                        title="하위 항목 접기/펼치기 (Cmd+.)"
+                        title={`하위 항목 접기/펼치기 (${fmtShortcut('Cmd+.')})`}
                       >
                         {block.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                       </button>
@@ -1482,7 +1483,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                         type="button"
                         onClick={() => updateBlock(block.id, { collapsed: !block.collapsed })}
                         className="mt-[5px] w-4 h-4 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] shrink-0"
-                        title="하위 항목 접기/펼치기 (Cmd+.)"
+                        title={`하위 항목 접기/펼치기 (${fmtShortcut('Cmd+.')})`}
                       >
                         {block.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                       </button>
@@ -1751,7 +1752,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                         className="w-full py-8 rounded-xl border border-dashed border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] flex flex-col items-center gap-2 text-[13px] text-[var(--text-muted)]"
                       >
                         <ImagePlus size={22} />
-                        <span>클릭해서 이미지 선택 (또는 스크린샷 Cmd+V 붙여넣기)</span>
+                        <span>클릭해서 이미지 선택 (또는 스크린샷 {fmtShortcut('Cmd+V')} 붙여넣기)</span>
                       </button>
                     )}
                   </div>

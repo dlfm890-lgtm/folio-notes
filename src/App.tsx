@@ -161,6 +161,35 @@ export const App: React.FC = () => {
     }
   }, [checkingUpdate, updateInfo, showToast]);
 
+  const handlePullCloud = useCallback(async () => {
+    try {
+      if (cloudStatus?.gitRemote) {
+        showToast('GitHub에서 최신 노트를 불러오는 중...');
+        const res = await storage.syncGit(cloudStatus.gitRemote, 'pull');
+        setPages(res.pages);
+        if (res.folders) setFolders(res.folders);
+        setActivePageId((curId) => {
+          if (curId && res.pages.some((p) => p.id === curId && !p.isTrashed)) return curId;
+          return res.pages.find((p) => !p.isTrashed)?.id || null;
+        });
+        showToast(res.message);
+        return;
+      }
+      if (cloudStatus && cloudStatus.activeProvider !== 'local') {
+        const res = await storage.reloadVault();
+        setPages(res.pages);
+        setFolders(res.folders);
+        setCloudStatus(res.cloudStatus);
+        showToast(`클라우드에서 최신 노트 ${res.pages.filter((p) => !p.isTrashed).length}개를 불러왔습니다.`);
+        return;
+      }
+      setCloudOpen(true);
+    } catch (err: any) {
+      showToast(err?.message || '클라우드 불러오기 실패');
+      setCloudOpen(true);
+    }
+  }, [cloudStatus, showToast]);
+
   // Watch external .md file changes in the Vault folder
   useEffect(() => {
     if (!window.folio?.onVaultChanged) return;
@@ -872,6 +901,7 @@ export const App: React.FC = () => {
           onOpenDailyNote={handleOpenDailyNote}
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenCloudSync={() => setCloudOpen(true)}
+          onPullCloud={handlePullCloud}
           onOpenGuide={() => setGuideOpen(true)}
           onOpenAgentBridge={() => setAgentBridgeOpen(true)}
           updateInfo={updateInfo}

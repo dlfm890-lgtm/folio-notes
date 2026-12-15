@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { CloudStatus, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from '../types';
 import { THEME_PRESETS } from '../constants/presets';
+import { fmtShortcut, isWindowsPlatform } from '../utils/platform';
 
 interface SidebarProps {
   pages: PageDoc[];
@@ -47,6 +48,7 @@ interface SidebarProps {
   onOpenDailyNote: () => void;
   onOpenQuickCapture: () => void;
   onOpenCloudSync: () => void;
+  onPullCloud: () => void;
   onOpenGuide: () => void;
   onOpenAgentBridge: () => void;
   updateInfo: UpdateCheckResult | null;
@@ -86,6 +88,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenDailyNote,
   onOpenQuickCapture,
   onOpenCloudSync,
+  onPullCloud,
   onOpenGuide,
   onOpenAgentBridge,
   updateInfo,
@@ -727,7 +730,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onOpenVaultInFinder}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            title="Finder에서 마크다운 폴더 열기"
+            title={isWindowsPlatform() ? '탐색기에서 마크다운 폴더 열기' : 'Finder에서 마크다운 폴더 열기'}
           >
             <FolderOpen size={14} />
           </button>
@@ -735,7 +738,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={() => onCreatePage(null, 'page')}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            title="새 페이지 (Cmd+N)"
+            title={`새 페이지 (${fmtShortcut('Cmd+N')})`}
           >
             <Plus size={15} />
           </button>
@@ -754,7 +757,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             빠른 검색
           </span>
           <kbd className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] font-mono">
-            ⌘K
+            {fmtShortcut('⌘K')}
           </kbd>
         </button>
 
@@ -768,7 +771,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             오늘의 노트
           </span>
           <kbd className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] font-mono">
-            ⌘⇧T
+            {fmtShortcut('⌘⇧T')}
           </kbd>
         </button>
 
@@ -782,7 +785,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             빠른 메모
           </span>
           <kbd className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] font-mono">
-            ⌥⇧N
+            {fmtShortcut('⌥⇧N')}
           </kbd>
         </button>
 
@@ -802,6 +805,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <Upload size={14} />
           마크다운(.md) 불러오기
+        </button>
+
+        <button
+          type="button"
+          onClick={onPullCloud}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+          title="연결된 클라우드(Google Drive · iCloud · OneDrive · GitHub)에서 최신 노트를 불러옵니다"
+        >
+          <span className="flex items-center gap-2">
+            <Download size={14} className="text-emerald-500" />
+            클라우드 불러오기
+          </span>
         </button>
       </div>
 

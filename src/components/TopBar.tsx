@@ -16,6 +16,7 @@ import {
   FileDown,
 } from 'lucide-react';
 import { PageDoc, PageFontStyle } from '../types';
+import { fmtShortcut } from '../utils/platform';
 
 interface TopBarProps {
   sidebarOpen: boolean;
@@ -85,7 +86,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           onClick={onToggleSidebar}
           className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
-          title="사이드바 토글 (Cmd+\)"
+          title={`사이드바 토글 (${fmtShortcut('Cmd+\\')})`}
         >
           <PanelLeft size={15} />
         </button>
@@ -140,7 +141,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 font-medium'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
-            title="음성 받아쓰기 (Cmd+Shift+D)"
+            title={`음성 받아쓰기 (${fmtShortcut('Cmd+Shift+D')})`}
           >
             <Mic size={14} />
             <span className="hidden md:inline">받아쓰기</span>
@@ -154,7 +155,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 font-medium'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
-            title="Gemini · Codex AI 어시스턴트 (Cmd+J)"
+            title={`Gemini · Codex AI 어시스턴트 (${fmtShortcut('Cmd+J')})`}
           >
             <Sparkles size={14} />
             <span className="hidden md:inline">AI</span>
@@ -164,7 +165,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onOpenSettings}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            title="AI 및 받아쓰기 설정 (Cmd+,)"
+            title={`AI 및 받아쓰기 설정 (${fmtShortcut('Cmd+,')})`}
           >
             <Settings size={14} />
           </button>
@@ -290,7 +291,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onExportPDF}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            title="PDF로 내보내기 (Cmd+P)"
+            title={`PDF로 내보내기 (${fmtShortcut('Cmd+P')})`}
           >
             <FileDown size={15} />
           </button>

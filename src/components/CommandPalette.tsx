@@ -14,6 +14,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { PageDoc } from '../types';
+import { fmtShortcut } from '../utils/platform';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -130,7 +131,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'act_dictation',
         kind: 'action',
         title: '음성 받아쓰기 시작',
-        subtitle: '마이크로 말한 내용을 현재 페이지에 삽입 (Cmd+Shift+D)',
+        subtitle: `마이크로 말한 내용을 현재 페이지에 삽입 (${fmtShortcut('Cmd+Shift+D')})`,
         icon: <Mic size={15} className="text-rose-500" />,
         run: () => {
           onStartDictation();
@@ -141,7 +142,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'act_ai',
         kind: 'action',
         title: 'AI 어시스턴트 열기 (Gemini / Codex)',
-        subtitle: '요약, 교정, 코드 작성, 번역 요청 (Cmd+J)',
+        subtitle: `요약, 교정, 코드 작성, 번역 요청 (${fmtShortcut('Cmd+J')})`,
         icon: <Sparkles size={15} className="text-blue-500" />,
         run: () => {
           onOpenAI();
@@ -152,7 +153,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'act_settings',
         kind: 'action',
         title: 'AI 및 받아쓰기 설정',
-        subtitle: 'Gemini API 키, Codex CLI, 음성 인식 엔진 설정 (Cmd+,)',
+        subtitle: `Gemini API 키, Codex CLI, 음성 인식 엔진 설정 (${fmtShortcut('Cmd+,')})`,
         icon: <Settings size={15} />,
         run: () => {
           onOpenSettings();
@@ -185,7 +186,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'act_theme',
         kind: 'action',
         title: isDark ? '라이트 모드로 전환' : '다크 모드로 전환',
-        subtitle: '화면 테마 변경 (Cmd+Shift+L)',
+        subtitle: `화면 테마 변경 (${fmtShortcut('Cmd+Shift+L')})`,
         icon: isDark ? <Sun size={15} /> : <Moon size={15} />,
         run: () => {
           onToggleTheme();
