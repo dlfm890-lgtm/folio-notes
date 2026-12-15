@@ -13,10 +13,15 @@ import {
   Zap,
   Unlink,
   Loader2,
+  FileDown,
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  MessageSquare,
 } from 'lucide-react';
 import { AgentBridgeStatus, ExternalAgentStatus, PageDoc } from '../types';
 import { storage } from '../utils/storage';
-import { fmtShortcut } from '../utils/platform';
+import { fmtShortcut, isWindowsPlatform } from '../utils/platform';
 
 interface AgentBridgeModalProps {
   open: boolean;
@@ -36,6 +41,10 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
   const [toggling, setToggling] = useState(false);
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [testingBridge, setTestingBridge] = useState(false);
+  const [bridgeTestResult, setBridgeTestResult] = useState<string | null>(null);
+  const [showMcpCode, setShowMcpCode] = useState(false);
+  const [showRestCode, setShowRestCode] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -134,6 +143,45 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
       setToggling(false);
     }
   };
+
+  const handleTestBridge = async () => {
+    if (testingBridge) return;
+    setTestingBridge(true);
+    setBridgeTestResult(null);
+    try {
+      const res = await storage.testAgentBridge();
+      setStatus(res.bridgeStatus);
+      const summary = `연결 정상 (Folio v${res.version} · 노트 ${res.pageCount}개 · 일정 ${res.scheduleCount}건)`;
+      setBridgeTestResult(summary);
+      onToast(summary);
+    } catch (err: any) {
+      const msg = err?.message || '연결 테스트 실패';
+      setBridgeTestResult(`실패: ${msg}`);
+      onToast(msg);
+    } finally {
+      setTestingBridge(false);
+    }
+  };
+
+  const handleExportMcpFile = async () => {
+    const saved = await storage.exportMcpConfigFile();
+    if (saved) {
+      onToast('MCP 설정 파일(folio-mcp-config.json)을 저장했습니다.');
+    }
+  };
+
+  const handleOpenShortcuts = async () => {
+    const opened = await storage.openAppleShortcuts();
+    if (opened) {
+      onToast('Apple 단축어 앱을 열었습니다. "URL 내용 가져오기"에 엔드포인트와 토큰을 붙여넣으세요.');
+    } else {
+      await copyText('curl', curlExample, 'HTTP REST API 명령이');
+    }
+  };
+
+  const agentPromptText = status
+    ? `내 로컬 Folio 노트·일정 브릿지에 연결해서 작업해 줘.\n- Base URL: ${status.baseUrl}\n- Header: Authorization: Bearer ${status.token}\n- 일정 조회: GET ${status.baseUrl}/api/schedule\n- 일정 추가: POST ${status.baseUrl}/api/schedule (JSON: {"title","dueDate":"YYYY-MM-DD","priority":"높음|보통|낮음"})\n- 노트 조회/생성: GET/POST ${status.baseUrl}/api/pages`
+    : '';
 
   const handleExportICS = async () => {
     const saved = await storage.exportScheduleICS();
@@ -416,50 +464,121 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
           </div>
 
           {/* 3. MCP Config for Codex / Claude / Cursor / Antigravity / Muse */}
-          <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/40 space-y-2.5">
-            <div className="flex items-center justify-between">
+          <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/40 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 font-semibold text-[14px]">
                 <Sparkles size={15} className="text-amber-500" />
                 <span>MCP 서버 설정 (Codex · Claude · Cursor · Antigravity · Muse)</span>
               </div>
               <button
                 type="button"
-                onClick={() => copyText('mcp', mcpConfigJson, 'MCP 설정 JSON이')}
-                className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11.5px] flex items-center gap-1"
+                onClick={() => setShowMcpCode((v) => !v)}
+                className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1"
               >
-                {copiedKey === 'mcp' ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
-                JSON 복사
+                {showMcpCode ? '코드 접기' : 'JSON 보기'}
+                {showMcpCode ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
               </button>
             </div>
             <p className="text-[12px] text-[var(--text-muted)]">
-              외부 에이전트의 MCP 설정 파일에 아래 블록을 추가하면 <code>folio_list_pages</code>,{' '}
-              <code>folio_read_page</code>, <code>folio_create_page</code>,{' '}
-              <code>folio_get_schedule</code>, <code>folio_add_schedule</code> 5개 도구를 바로 사용할 수 있습니다.
+              <code>folio_list_pages</code> · <code>folio_read_page</code> · <code>folio_create_page</code> ·{' '}
+              <code>folio_get_schedule</code> · <code>folio_add_schedule</code> 5개 도구를 버튼으로 바로 연동하거나 내보낼 수 있습니다.
             </p>
-            <pre className="p-3 rounded-lg bg-neutral-950 text-neutral-100 text-[11.5px] overflow-x-auto leading-relaxed">
-              {mcpConfigJson}
-            </pre>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={Boolean(busyAgentId)}
+                onClick={handleConnectAll}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[12px] font-medium flex items-center gap-1.5"
+              >
+                <Zap size={13} />
+                감지된 MCP 자동 등록
+              </button>
+              <button
+                type="button"
+                onClick={() => copyText('mcp', mcpConfigJson, 'MCP 설정 JSON이')}
+                className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] font-medium flex items-center gap-1.5"
+              >
+                {copiedKey === 'mcp' ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                MCP JSON 복사
+              </button>
+              <button
+                type="button"
+                onClick={handleExportMcpFile}
+                className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] font-medium flex items-center gap-1.5"
+              >
+                <FileDown size={13} />
+                .json 파일로 저장
+              </button>
+            </div>
+            {showMcpCode && (
+              <pre className="p-3 rounded-lg bg-neutral-950 text-neutral-100 text-[11.5px] overflow-x-auto leading-relaxed">
+                {mcpConfigJson}
+              </pre>
+            )}
           </div>
 
           {/* 4. REST API / curl / Muse / Shortcuts */}
-          <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/40 space-y-2.5">
-            <div className="flex items-center justify-between">
+          <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/40 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 font-semibold text-[14px]">
                 <Terminal size={15} className="text-emerald-500" />
                 <span>HTTP REST API (Muse · 자동화 스크립트 · Apple 단축어)</span>
               </div>
               <button
                 type="button"
-                onClick={() => copyText('curl', curlExample, 'REST API 예시가')}
-                className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11.5px] flex items-center gap-1"
+                onClick={() => setShowRestCode((v) => !v)}
+                className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1"
               >
-                {copiedKey === 'curl' ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
-                예시 복사
+                {showRestCode ? '코드 접기' : 'curl 보기'}
+                {showRestCode ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
               </button>
             </div>
-            <pre className="p-3 rounded-lg bg-neutral-950 text-neutral-100 text-[11.5px] overflow-x-auto leading-relaxed">
-              {curlExample}
-            </pre>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={testingBridge}
+                onClick={handleTestBridge}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-medium flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {testingBridge ? <Loader2 size={13} className="animate-spin" /> : <Activity size={13} />}
+                API 연결 테스트
+              </button>
+              <button
+                type="button"
+                onClick={() => copyText('prompt', agentPromptText, 'Muse/AI 연동 프롬프트가')}
+                className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] font-medium flex items-center gap-1.5"
+              >
+                {copiedKey === 'prompt' ? <Check size={13} className="text-emerald-500" /> : <MessageSquare size={13} />}
+                Muse · AI 프롬프트 복사
+              </button>
+              <button
+                type="button"
+                onClick={() => copyText('curl', curlExample, 'curl REST API 예시가')}
+                className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] font-medium flex items-center gap-1.5"
+              >
+                {copiedKey === 'curl' ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                curl 명령 복사
+              </button>
+              {!isWindowsPlatform() && (
+                <button
+                  type="button"
+                  onClick={handleOpenShortcuts}
+                  className="px-3 py-1.5 rounded-lg border border-blue-500/40 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 text-[12px] font-medium flex items-center gap-1.5"
+                >
+                  🍎 Apple 단축어 열기
+                </button>
+              )}
+            </div>
+            {bridgeTestResult && (
+              <div className="text-[12px] px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300">
+                {bridgeTestResult}
+              </div>
+            )}
+            {showRestCode && (
+              <pre className="p-3 rounded-lg bg-neutral-950 text-neutral-100 text-[11.5px] overflow-x-auto leading-relaxed">
+                {curlExample}
+              </pre>
+            )}
           </div>
         </div>
       </div>

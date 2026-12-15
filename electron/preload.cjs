@@ -45,6 +45,9 @@ contextBridge.exposeInMainWorld('folio', {
   connectExternalAgent: (agentId) => ipcRenderer.invoke('bridge:connectAgent', { agentId }),
   disconnectExternalAgent: (agentId) => ipcRenderer.invoke('bridge:disconnectAgent', { agentId }),
   connectAllExternalAgents: () => ipcRenderer.invoke('bridge:connectAllDetected'),
+  testAgentBridge: () => ipcRenderer.invoke('bridge:testConnection'),
+  exportMcpConfigFile: () => ipcRenderer.invoke('bridge:exportMcpFile'),
+  openAppleShortcuts: () => ipcRenderer.invoke('bridge:openShortcuts'),
   exportScheduleICS: () => ipcRenderer.invoke('schedule:exportICS'),
   onVaultChanged: (callback) => {
     const listener = () => callback();

@@ -3042,6 +3042,20 @@ function getExternalAgentDefs() {
           : path.join(home, 'Library', 'Application Support', 'Cursor'),
       ],
     },
+    {
+      id: 'muse',
+      name: 'Muse',
+      format: 'json',
+      configPath: isWin
+        ? path.join(appData, 'Muse', 'mcp_config.json')
+        : path.join(home, '.muse', 'mcp_config.json'),
+      detectPaths: [
+        path.join(home, '.muse'),
+        isWin
+          ? path.join(appData, 'Muse')
+          : path.join(home, 'Library', 'Application Support', 'Muse'),
+      ],
+    },
   ];
 }
 
@@ -3186,4 +3200,55 @@ ipcMain.handle('bridge:connectAllDetected', async () => {
     agents: listExternalAgentsStatus(),
     connectedNames,
   };
+});
+
+ipcMain.handle('bridge:testConnection', async () => {
+  const bridgeStatus = await ensureBridgeRunningForConnect();
+  const res = await fetch(`${bridgeStatus.baseUrl}/api/schedule?includeDone=true`, {
+    headers: { Authorization: `Bearer ${bridgeStatus.token}` },
+  });
+  if (!res.ok) {
+    throw new Error(`브릿지 응답 오류 (HTTP ${res.status})`);
+  }
+  const sched = await res.json();
+  const pageCount = listAllPages().filter((p) => !p.isTrashed).length;
+  return {
+    ok: true,
+    bridgeStatus,
+    version: app.getVersion(),
+    pageCount,
+    scheduleCount: sched.count || 0,
+  };
+});
+
+ipcMain.handle('bridge:exportMcpFile', async () => {
+  const bridgeStatus = await ensureBridgeRunningForConnect();
+  const mcpObj = {
+    mcpServers: {
+      folio: {
+        command: bridgeStatus.nodePath || getNodeBinaryPath(),
+        args: [bridgeStatus.mcpScriptPath],
+        env: {
+          FOLIO_BRIDGE_URL: bridgeStatus.baseUrl,
+          FOLIO_BRIDGE_TOKEN: bridgeStatus.token,
+        },
+      },
+    },
+  };
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: 'MCP 설정 파일(.json) 저장',
+    defaultPath: path.join(app.getPath('desktop'), 'folio-mcp-config.json'),
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+  });
+  if (result.canceled || !result.filePath) return false;
+  fs.writeFileSync(result.filePath, `${JSON.stringify(mcpObj, null, 2)}\n`, 'utf-8');
+  return result.filePath;
+});
+
+ipcMain.handle('bridge:openShortcuts', async () => {
+  if (process.platform === 'darwin') {
+    await shell.openExternal('shortcuts://');
+    return true;
+  }
+  return false;
 });

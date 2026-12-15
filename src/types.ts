@@ -141,7 +141,7 @@ export interface AgentBridgeStatus {
 }
 
 export interface ExternalAgentStatus {
-  id: 'antigravity' | 'codex' | 'claude' | 'cursor';
+  id: 'antigravity' | 'codex' | 'claude' | 'cursor' | 'muse';
   name: string;
   configPath: string;
   detected: boolean;
@@ -325,6 +325,15 @@ export interface FolioBridge {
     agents: ExternalAgentStatus[];
     connectedNames: string[];
   }>;
+  testAgentBridge: () => Promise<{
+    ok: boolean;
+    bridgeStatus: AgentBridgeStatus;
+    version: string;
+    pageCount: number;
+    scheduleCount: number;
+  }>;
+  exportMcpConfigFile: () => Promise<string | false>;
+  openAppleShortcuts: () => Promise<boolean>;
   exportScheduleICS: () => Promise<string | false>;
   listHistory: (pageId: string) => Promise<HistorySnapshot[]>;
   saveHistoryNow: (page: PageDoc) => Promise<boolean>;

@@ -695,6 +695,27 @@ export const storage = {
     throw new Error('원클릭 자동 연결은 데스크톱 앱에서 사용할 수 있습니다.');
   },
 
+  async testAgentBridge() {
+    if (window.folio?.testAgentBridge) {
+      return window.folio.testAgentBridge();
+    }
+    throw new Error('데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async exportMcpConfigFile(): Promise<string | false> {
+    if (window.folio?.exportMcpConfigFile) {
+      return window.folio.exportMcpConfigFile();
+    }
+    return false;
+  },
+
+  async openAppleShortcuts(): Promise<boolean> {
+    if (window.folio?.openAppleShortcuts) {
+      return window.folio.openAppleShortcuts();
+    }
+    return false;
+  },
+
   async exportScheduleICS(): Promise<string | false> {
     if (window.folio?.exportScheduleICS) {
       return window.folio.exportScheduleICS();
