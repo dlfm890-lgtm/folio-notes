@@ -389,6 +389,34 @@ export const App: React.FC = () => {
     [showToast]
   );
 
+  const handleRenameFolder = useCallback(
+    async (oldPath: string, newName: string) => {
+      try {
+        const res = await storage.renameFolder(oldPath, newName);
+        setFolders(res.folders);
+        setPages(res.pages);
+        showToast(`폴더 이름이 "${newName}"(으)로 변경되었습니다.`);
+      } catch (err: any) {
+        showToast(err?.message || '폴더 이름을 변경할 수 없습니다.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleDeleteFolder = useCallback(
+    async (relativePath: string) => {
+      try {
+        const res = await storage.deleteFolder(relativePath);
+        setFolders(res.folders);
+        setPages(res.pages);
+        showToast(`폴더가 삭제되었습니다 (내부 노트는 휴지통으로 이동).`);
+      } catch (err: any) {
+        showToast(err?.message || '폴더를 삭제할 수 없습니다.');
+      }
+    },
+    [showToast]
+  );
+
   const handleChooseVault = useCallback(async () => {
     const res = await storage.chooseVaultFolder();
     if (!res) return;
@@ -783,6 +811,13 @@ export const App: React.FC = () => {
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenCloudSync={() => setCloudOpen(true)}
           onCreateFolder={handleCreateFolder}
+          onRenameFolder={handleRenameFolder}
+          onDeleteFolder={handleDeleteFolder}
+          onOpenFolderInExplorer={(rel) => storage.openFolderInExplorer(rel)}
+          onMovePageToFolder={(pageId, folderPath) => {
+            updatePageById(pageId, { folder: folderPath });
+            showToast(`페이지를 /${folderPath} 폴더로 이동했습니다.`);
+          }}
           onCreatePage={(parentId, type, folder) => {
             handleCreatePage(parentId, type, undefined, folder);
           }}

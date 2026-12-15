@@ -206,6 +206,15 @@ export interface FolioBridge {
   listPages: () => Promise<PageDoc[]>;
   listFolders: () => Promise<string[]>;
   createFolder: (relativePath: string) => Promise<string[]>;
+  renameFolder: (payload: { oldPath: string; newName: string }) => Promise<{
+    folders: string[];
+    pages: PageDoc[];
+  }>;
+  deleteFolder: (relativePath: string) => Promise<{
+    folders: string[];
+    pages: PageDoc[];
+  }>;
+  openFolderInExplorer: (relativePath?: string) => Promise<boolean>;
   savePage: (page: PageDoc) => Promise<PageDoc>;
   deletePagePermanently: (pageId: string) => Promise<boolean>;
   saveImageBuffer: (payload: { base64: string; ext: string; originalName: string }) => Promise<{ relativePath: string; url: string }>;

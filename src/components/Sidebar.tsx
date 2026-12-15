@@ -45,6 +45,10 @@ interface SidebarProps {
   onOpenQuickCapture: () => void;
   onOpenCloudSync: () => void;
   onCreateFolder: (relativePath: string) => void;
+  onRenameFolder: (oldPath: string, newName: string) => void;
+  onDeleteFolder: (relativePath: string) => void;
+  onOpenFolderInExplorer: (relativePath: string) => void;
+  onMovePageToFolder: (pageId: string, folderPath: string) => void;
   onCreatePage: (parentId: string | null, type?: 'page' | 'database', folder?: string) => void;
   onRenamePage: (pageId: string, newTitle: string) => void;
   onDuplicatePage: (page: PageDoc) => void;
@@ -75,6 +79,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenQuickCapture,
   onOpenCloudSync,
   onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
+  onOpenFolderInExplorer,
+  onMovePageToFolder,
   onCreatePage,
   onRenamePage,
   onDuplicatePage,
@@ -102,9 +110,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const [addingFolder, setAddingFolder] = useState(false);
+  const [addingFolderParent, setAddingFolderParent] = useState<string | null>(null); // '' = root, 'a/b' = subfolder
   const [newFolderName, setNewFolderName] = useState('');
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [folderMenuPath, setFolderMenuPath] = useState<string | null>(null);
+  const [renamingFolderPath, setRenamingFolderPath] = useState<string | null>(null);
+  const [renameFolderText, setRenameFolderText] = useState('');
+  const [dragOverFolderPath, setDragOverFolderPath] = useState<string | null>(null);
 
   const activePages = useMemo(() => pages.filter((p) => !p.isTrashed), [pages]);
   const trashedPages = useMemo(() => pages.filter((p) => p.isTrashed), [pages]);
@@ -160,6 +172,336 @@ export const Sidebar: React.FC<SidebarProps> = ({
     () => Array.from(tagMap.entries()).sort((a, b) => b[1].length - a[1].length),
     [tagMap]
   );
+
+  // Build infinite-depth nested OS folder tree from flat relative paths (e.g. "개발 업무/3D 설계")
+  interface FolderTreeNode {
+    name: string;
+    fullPath: string;
+    children: FolderTreeNode[];
+  }
+
+  const folderTree = useMemo<FolderTreeNode[]>(() => {
+    const nodeMap = new Map<string, FolderTreeNode>();
+    const roots: FolderTreeNode[] = [];
+
+    const ensureNode = (fullPath: string): FolderTreeNode => {
+      const existing = nodeMap.get(fullPath);
+      if (existing) return existing;
+      const parts = fullPath.split('/');
+      const name = parts[parts.length - 1];
+      const node: FolderTreeNode = { name, fullPath, children: [] };
+      nodeMap.set(fullPath, node);
+      if (parts.length === 1) {
+        roots.push(node);
+      } else {
+        const parent = ensureNode(parts.slice(0, -1).join('/'));
+        parent.children.push(node);
+      }
+      return node;
+    };
+
+    for (const f of folders) {
+      if (f) ensureNode(f);
+    }
+
+    const sortRec = (nodes: FolderTreeNode[]) => {
+      nodes.sort((a, b) => a.name.localeCompare(b.name));
+      nodes.forEach((n) => sortRec(n.children));
+    };
+    sortRec(roots);
+    return roots;
+  }, [folders]);
+
+  const submitNewFolder = (parentPath: string) => {
+    const clean = newFolderName.trim().replace(/^\/+|\/+$/g, '');
+    if (!clean) {
+      setAddingFolderParent(null);
+      return;
+    }
+    const target = parentPath ? `${parentPath}/${clean}` : clean;
+    onCreateFolder(target);
+    if (parentPath) {
+      setExpandedFolders((prev) => ({ ...prev, [parentPath]: true, [target]: true }));
+    } else {
+      setExpandedFolders((prev) => ({ ...prev, [target]: true }));
+    }
+    setNewFolderName('');
+    setAddingFolderParent(null);
+  };
+
+  const renderFolderTree = (nodes: FolderTreeNode[], depth: number): React.ReactNode => {
+    return nodes.map((node) => {
+      const folderPages = activePages.filter((p) => (p.folder || '') === node.fullPath);
+      const isOpen = Boolean(expandedFolders[node.fullPath]);
+      const isDragTarget = dragOverFolderPath === node.fullPath;
+      const totalInside = folderPages.length + node.children.length;
+
+      return (
+        <div key={node.fullPath}>
+          <div
+            onDragOver={(e) => {
+              if (draggedId) {
+                e.preventDefault();
+                setDragOverFolderPath(node.fullPath);
+              }
+            }}
+            onDragLeave={() => {
+              if (dragOverFolderPath === node.fullPath) setDragOverFolderPath(null);
+            }}
+            onDrop={(e) => {
+              if (draggedId) {
+                e.preventDefault();
+                onMovePageToFolder(draggedId, node.fullPath);
+                setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: true }));
+                setDraggedId(null);
+                setDragOverFolderPath(null);
+              }
+            }}
+            onClick={() =>
+              setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: !prev[node.fullPath] }))
+            }
+            style={{ paddingLeft: `${6 + depth * 14}px` }}
+            className={`group relative flex items-center justify-between gap-1 pr-1.5 py-1 rounded-md cursor-pointer text-[13px] transition-colors ${
+              isDragTarget
+                ? 'ring-2 ring-blue-500/70 bg-blue-500/10'
+                : 'hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              {isOpen ? (
+                <ChevronDown size={12} className="text-[var(--text-muted)] shrink-0" />
+              ) : (
+                <ChevronRight size={12} className="text-[var(--text-muted)] shrink-0" />
+              )}
+              <Folder size={13} className="text-amber-500 shrink-0" />
+              {renamingFolderPath === node.fullPath ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={renameFolderText}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setRenameFolderText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      if (renameFolderText.trim()) {
+                        onRenameFolder(node.fullPath, renameFolderText.trim());
+                      }
+                      setRenamingFolderPath(null);
+                    } else if (e.key === 'Escape') {
+                      setRenamingFolderPath(null);
+                    }
+                  }}
+                  onBlur={() => {
+                    if (renameFolderText.trim()) {
+                      onRenameFolder(node.fullPath, renameFolderText.trim());
+                    }
+                    setRenamingFolderPath(null);
+                  }}
+                  className="flex-1 min-w-0 px-1.5 py-0.5 rounded bg-[var(--bg-primary)] border border-blue-500 text-[12.5px] outline-none"
+                />
+              ) : (
+                <span className="truncate">{node.name}</span>
+              )}
+              {totalInside > 0 && renamingFolderPath !== node.fullPath && (
+                <span className="text-[10.5px] text-[var(--text-muted)] shrink-0 group-hover:hidden">
+                  {totalInside}
+                </span>
+              )}
+            </div>
+
+            <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: true }));
+                  setNewFolderName('');
+                  setAddingFolderParent(node.fullPath);
+                }}
+                className="p-0.5 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                title={`"${node.name}" 안에 하위 폴더 추가`}
+              >
+                <FolderPlus size={12} />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: true }));
+                  onCreatePage(null, 'page', node.fullPath);
+                }}
+                className="p-0.5 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                title={`"${node.name}" 안에 새 페이지 추가`}
+              >
+                <Plus size={12} />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFolderMenuPath(folderMenuPath === node.fullPath ? null : node.fullPath);
+                }}
+                className="p-0.5 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                title="폴더 더보기"
+              >
+                <MoreHorizontal size={12} />
+              </button>
+            </div>
+
+            {/* Folder Context Menu */}
+            {folderMenuPath === node.fullPath && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFolderMenuPath(null);
+                  }}
+                />
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-1 top-7 z-40 w-44 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xl text-[12.5px]"
+                >
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: true }));
+                      setNewFolderName('');
+                      setAddingFolderParent(node.fullPath);
+                      setFolderMenuPath(null);
+                    }}
+                  >
+                    <FolderPlus size={13} />
+                    하위 폴더 만들기
+                  </button>
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: true }));
+                      onCreatePage(null, 'page', node.fullPath);
+                      setFolderMenuPath(null);
+                    }}
+                  >
+                    <Plus size={13} />
+                    새 페이지 만들기
+                  </button>
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: true }));
+                      onCreatePage(null, 'database', node.fullPath);
+                      setFolderMenuPath(null);
+                    }}
+                  >
+                    <Database size={13} />
+                    새 데이터베이스
+                  </button>
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      setRenameFolderText(node.name);
+                      setRenamingFolderPath(node.fullPath);
+                      setFolderMenuPath(null);
+                    }}
+                  >
+                    <Pencil size={13} />
+                    폴더 이름 바꾸기
+                  </button>
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                    onClick={() => {
+                      onOpenFolderInExplorer(node.fullPath);
+                      setFolderMenuPath(null);
+                    }}
+                  >
+                    <FolderOpen size={13} />
+                    {window.folio?.platform === 'win32' ? '탐색기에서 열기' : 'Finder에서 열기'}
+                  </button>
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  <button
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-rose-500 hover:bg-rose-500/10"
+                    onClick={() => {
+                      onDeleteFolder(node.fullPath);
+                      setFolderMenuPath(null);
+                    }}
+                  >
+                    <Trash2 size={13} />
+                    폴더 삭제
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Inline Subfolder Input right inside this folder */}
+          {addingFolderParent === node.fullPath && (
+            <div
+              style={{ paddingLeft: `${20 + depth * 14}px` }}
+              className="pr-2 py-1 flex items-center gap-1"
+            >
+              <Folder size={12} className="text-amber-500 shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    submitNewFolder(node.fullPath);
+                  } else if (e.key === 'Escape') {
+                    setAddingFolderParent(null);
+                  }
+                }}
+                onBlur={() => submitNewFolder(node.fullPath)}
+                placeholder="하위 폴더 이름..."
+                className="flex-1 min-w-0 px-2 py-0.5 rounded bg-[var(--bg-primary)] border border-blue-500 text-[12px] outline-none"
+              />
+            </div>
+          )}
+
+          {/* Expanded Children: Subfolders first, then Pages */}
+          {isOpen && (
+            <div>
+              {node.children.length > 0 && renderFolderTree(node.children, depth + 1)}
+              {folderPages.map((fp) => (
+                <div
+                  key={`fp-${fp.id}`}
+                  draggable
+                  onDragStart={(e) => {
+                    setDraggedId(fp.id);
+                    e.dataTransfer.setData('text/plain', fp.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onDragEnd={() => {
+                    setDraggedId(null);
+                    setDragOverFolderPath(null);
+                  }}
+                  onClick={() => onSelectPage(fp.id)}
+                  style={{ paddingLeft: `${22 + depth * 14}px` }}
+                  className={`flex items-center gap-1.5 pr-2 py-1 rounded-md cursor-pointer text-[12.5px] ${
+                    activePageId === fp.id
+                      ? 'bg-[var(--bg-active)] font-medium'
+                      : 'hover:bg-[var(--bg-hover)] text-[var(--text-primary)]/85'
+                  }`}
+                >
+                  <span className="shrink-0">{fp.icon || (fp.type === 'database' ? '🗂️' : '📄')}</span>
+                  <span className="truncate">{fp.title || '제목 없음'}</span>
+                </div>
+              ))}
+              {node.children.length === 0 && folderPages.length === 0 && addingFolderParent !== node.fullPath && (
+                <div
+                  style={{ paddingLeft: `${24 + depth * 14}px` }}
+                  className="py-0.5 text-[11.5px] text-[var(--text-muted)]"
+                >
+                  비어 있음
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    });
+  };
 
   const isDescendant = (potentialChildId: string, ancestorId: string): boolean => {
     let cur = pageMap.get(potentialChildId);
@@ -575,115 +917,54 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="space-y-0.5">{renderTree('__root__', 0)}</div>
         </div>
 
-        {/* Real OS Subfolders (Obsidian / LLM-wiki compatible) */}
+        {/* Real OS Subfolders (Nested infinite-depth tree — Obsidian / LLM-wiki compatible) */}
         <div className="px-2">
           <div className="flex items-center justify-between px-1.5 pb-1">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
               <Folder size={11} />
-              폴더 (OS 디렉토리)
+              폴더 (계층 디렉토리)
             </span>
             <button
               type="button"
-              onClick={() => setAddingFolder((v) => !v)}
+              onClick={() => {
+                setNewFolderName('');
+                setAddingFolderParent(addingFolderParent === '' ? null : '');
+              }}
               className="p-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              title="실제 하위 폴더 생성 (예: AI/Wiki)"
+              title="최상위 폴더 생성 (하위 폴더는 각 폴더 위 📁+ 클릭)"
             >
               <FolderPlus size={13} />
             </button>
           </div>
 
-          {addingFolder && (
+          {addingFolderParent === '' && (
             <div className="px-1 pb-2 flex items-center gap-1">
+              <Folder size={12} className="text-amber-500 shrink-0" />
               <input
                 type="text"
                 autoFocus
                 value={newFolderName}
                 onChange={(e) => setNewFolderName(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && newFolderName.trim()) {
-                    onCreateFolder(newFolderName.trim());
-                    setNewFolderName('');
-                    setAddingFolder(false);
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    submitNewFolder('');
                   } else if (e.key === 'Escape') {
-                    setAddingFolder(false);
+                    setAddingFolderParent(null);
                   }
                 }}
-                placeholder="폴더명 (예: LLM-Wiki)"
+                onBlur={() => submitNewFolder('')}
+                placeholder="폴더명 (예: 개발 업무)"
                 className="flex-1 min-w-0 px-2 py-1 rounded bg-[var(--bg-primary)] border border-blue-500 text-[12px] outline-none"
               />
             </div>
           )}
 
-          {folders.length === 0 && !addingFolder ? (
+          {folderTree.length === 0 && addingFolderParent === null ? (
             <div className="px-2 py-1 text-[11.5px] text-[var(--text-muted)]/75">
-              `+`로 실제 폴더 생성 가능
+              상단 폴더+ 버튼으로 중첩 폴더 생성
             </div>
           ) : (
-            <div className="space-y-0.5">
-              {folders.map((folderPath) => {
-                const folderPages = activePages.filter((p) => (p.folder || '') === folderPath);
-                const isOpen = Boolean(expandedFolders[folderPath]);
-                return (
-                  <div key={folderPath}>
-                    <div
-                      onClick={() =>
-                        setExpandedFolders((prev) => ({ ...prev, [folderPath]: !prev[folderPath] }))
-                      }
-                      className="group flex items-center justify-between gap-1 px-2 py-1 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer text-[13px]"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {isOpen ? (
-                          <ChevronDown size={12} className="text-[var(--text-muted)] shrink-0" />
-                        ) : (
-                          <ChevronRight size={12} className="text-[var(--text-muted)] shrink-0" />
-                        )}
-                        <Folder size={13} className="text-amber-500 shrink-0" />
-                        <span className="truncate">{folderPath}</span>
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          {folderPages.length}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setExpandedFolders((prev) => ({ ...prev, [folderPath]: true }));
-                          onCreatePage(null, 'page', folderPath);
-                        }}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)]"
-                        title={`/${folderPath} 폴더에 새 페이지 만들기`}
-                      >
-                        <Plus size={12} />
-                      </button>
-                    </div>
-                    {isOpen && (
-                      <div className="ml-4 pl-2 border-l border-[var(--border-subtle)] space-y-0.5 my-0.5">
-                        {folderPages.length === 0 ? (
-                          <div className="px-2 py-1 text-[11.5px] text-[var(--text-muted)]">
-                            비어 있음
-                          </div>
-                        ) : (
-                          folderPages.map((fp) => (
-                            <div
-                              key={`fp-${fp.id}`}
-                              onClick={() => onSelectPage(fp.id)}
-                              className={`flex items-center gap-1.5 px-2 py-1 rounded-md cursor-pointer text-[12.5px] ${
-                                activePageId === fp.id
-                                  ? 'bg-[var(--bg-active)] font-medium'
-                                  : 'hover:bg-[var(--bg-hover)] text-[var(--text-primary)]/85'
-                              }`}
-                            >
-                              <span>{fp.icon || '📄'}</span>
-                              <span className="truncate">{fp.title || '제목 없음'}</span>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+            <div className="space-y-0.5">{renderFolderTree(folderTree, 0)}</div>
           )}
         </div>
 

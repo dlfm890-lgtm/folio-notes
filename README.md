@@ -8,7 +8,7 @@
 ## 설치 및 실행 방법 (macOS · Windows)
 
 ### 1) macOS (Apple Silicon) 설치하기
-1. **[Releases 페이지](https://github.com/dlfm890-lgtm/folio-notes/releases/latest)**에서 최신 **`Folio-1.1.0-arm64.dmg`** 파일을 다운로드합니다.
+1. **[Releases 페이지](https://github.com/dlfm890-lgtm/folio-notes/releases/latest)**에서 최신 **`Folio-1.2.0-arm64.dmg`** 파일을 다운로드합니다.
 2. 다운로드한 `.dmg` 파일을 더블 클릭해 연 뒤, **`Folio.app`** 을 **`Applications` (응용 프로그램)** 폴더로 드래그합니다.
 3. Spotlight(`Cmd + Space`)에서 **`Folio`** 를 검색하거나 응용 프로그램 폴더에서 실행합니다.
 
@@ -21,7 +21,7 @@
 >   ```
 
 ### 2) Windows (64비트) 설치 및 실행하기
-1. **[Releases 페이지](https://github.com/dlfm890-lgtm/folio-notes/releases/latest)**에서 **`Folio-1.1.0-win-x64.zip`** 파일을 다운로드합니다.
+1. **[Releases 페이지](https://github.com/dlfm890-lgtm/folio-notes/releases/latest)**에서 **`Folio-1.2.0-win-x64.zip`** 파일을 다운로드합니다.
 2. 원하는 폴더에 압축을 푼 뒤 **`Folio.exe`** 를 더블 클릭해 바로 실행합니다. (별도 설치 과정 없는 포터블 단독 실행 버전)
 3. 처음 실행 시 **Windows Defender SmartScreen("Windows의 PC 보호")** 창이 뜨면 **`추가 정보`** → **`실행`** 을 누르면 바로 열립니다.
    *(Windows에서는 `Cmd` 대신 `Ctrl`, `Option` 대신 `Alt` 단축키를 사용하며, Google Drive 마운트 드라이브(`G:\내 드라이브`)와 iCloud Drive(`%USERPROFILE%\iCloudDrive`)도 자동 감지됩니다.)*
@@ -40,7 +40,7 @@ npm start
 
 ### 1. 100% 로컬 마크다운(`.md`) 보관함 · 실제 OS 폴더 · 범용 YAML
 - 기본 보관함(`~/Documents/FolioVault`)에 모든 문서가 표준 **Markdown + YAML Frontmatter**(`.md`)로 저장됩니다.
-- **실제 OS 하위 폴더 지원 (`v1.1.0`)**: 사이드바에서 실제 디렉토리(예: `LLM-Wiki`, `AI/Prompts`)를 만들고 폴더별로 `.md` 파일을 관리할 수 있어 Obsidian · 외부 AI 에이전트 · RAG 파이프라인과 100% 호환됩니다.
+- **무한 계층 OS 중첩 폴더 트리 (`v1.2.0`)**: 폴더 안에 하위 폴더를 무한히 생성(예: `개발 업무 → 3D 설계 / 2D 설계 / 설계변경통보서 작성 / BOM / 타부서 이관 자료`), 폴더 이름 바꾸기·삭제·드래그 앤 드롭 페이지 이동, 탐색기/Finder 바로 열기를 지원하며 실제 OS 디렉토리로 저장되어 Obsidian · 외부 AI 에이전트 · RAG 파이프라인과 100% 호환됩니다.
 - **범용 YAML 속성 편집기 (`v1.1.0`)**: 모든 일반 페이지 상단에서 임의의 YAML Frontmatter 키-값(`author`, `category`, `source` 등)을 UI로 바로 추가·편집할 수 있습니다.
 - 첨부 이미지·음성 파일은 `_assets/`, 삭제된 문서는 `.trash/`, 버전 스냅샷은 `.history/` 폴더에 자동 정리됩니다.
 - **외부 파일 실시간 감시(`fs.watch`, 하위 폴더 포함)**: VS Code, Obsidian, Finder 등에서 `.md` 파일을 수정하면 Folio에 즉시 반영됩니다.

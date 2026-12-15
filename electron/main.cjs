@@ -1540,8 +1540,64 @@ ipcMain.handle('vault:createFolder', (_e, relativePath) => {
   const clean = normalizeRelativeFolder(relativePath);
   if (!clean) throw new Error('올바른 폴더 이름을 입력해 주세요.');
   const fullPath = path.join(config.vaultPath, clean);
+  lastSelfWriteAt = Date.now();
   fs.mkdirSync(fullPath, { recursive: true });
   return listAllFolders();
+});
+
+ipcMain.handle('vault:renameFolder', (_e, { oldPath, newName }) => {
+  const cleanOld = normalizeRelativeFolder(oldPath);
+  const cleanBase = sanitizeFilename(newName);
+  if (!cleanOld || !cleanBase) throw new Error('올바른 폴더 이름을 입력해 주세요.');
+  const parentRel = cleanOld.includes('/') ? cleanOld.slice(0, cleanOld.lastIndexOf('/')) : '';
+  const cleanNew = parentRel ? `${parentRel}/${cleanBase}` : cleanBase;
+  if (cleanOld === cleanNew) {
+    return { folders: listAllFolders(), pages: listAllPages() };
+  }
+  const srcFull = path.join(config.vaultPath, cleanOld);
+  const destFull = path.join(config.vaultPath, cleanNew);
+  if (!fs.existsSync(srcFull)) throw new Error('원본 폴더를 찾을 수 없습니다.');
+  if (fs.existsSync(destFull)) throw new Error('같은 이름의 폴더가 이미 존재합니다.');
+  lastSelfWriteAt = Date.now();
+  fs.renameSync(srcFull, destFull);
+  return { folders: listAllFolders(), pages: listAllPages() };
+});
+
+ipcMain.handle('vault:deleteFolder', (_e, relativePath) => {
+  const clean = normalizeRelativeFolder(relativePath);
+  if (!clean) throw new Error('삭제할 폴더 경로가 올바르지 않습니다.');
+  const fullPath = path.join(config.vaultPath, clean);
+  if (!fs.existsSync(fullPath)) {
+    return { folders: listAllFolders(), pages: listAllPages() };
+  }
+  // Move any .md files inside the folder (recursively) into .trash before removing directory
+  const trashDir = path.join(config.vaultPath, '.trash');
+  fs.mkdirSync(trashDir, { recursive: true });
+  const moveMarkdownToTrash = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        moveMarkdownToTrash(p);
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        const dest = uniqueFilePath(trashDir, path.basename(entry.name, '.md'));
+        fs.renameSync(p, dest);
+      }
+    }
+  };
+  lastSelfWriteAt = Date.now();
+  moveMarkdownToTrash(fullPath);
+  fs.rmSync(fullPath, { recursive: true, force: true });
+  return { folders: listAllFolders(), pages: listAllPages() };
+});
+
+ipcMain.handle('vault:openFolderInExplorer', (_e, relativePath) => {
+  const clean = normalizeRelativeFolder(relativePath || '');
+  const target = clean ? path.join(config.vaultPath, clean) : config.vaultPath;
+  if (fs.existsSync(target)) {
+    shell.openPath(target);
+    return true;
+  }
+  return false;
 });
 
 ipcMain.handle('vault:savePage', (_e, page) => savePageToDisk(page));

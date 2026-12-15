@@ -299,6 +299,27 @@ export const storage = {
     return Array.from(new Set([...existing, relativePath.trim()])).sort();
   },
 
+  async renameFolder(oldPath: string, newName: string) {
+    if (window.folio) {
+      return window.folio.renameFolder({ oldPath, newName });
+    }
+    return { folders: await storage.listFolders(), pages: await storage.listPages() };
+  },
+
+  async deleteFolder(relativePath: string) {
+    if (window.folio) {
+      return window.folio.deleteFolder(relativePath);
+    }
+    return { folders: await storage.listFolders(), pages: await storage.listPages() };
+  },
+
+  async openFolderInExplorer(relativePath?: string) {
+    if (window.folio) {
+      return window.folio.openFolderInExplorer(relativePath);
+    }
+    return false;
+  },
+
   async savePage(page: PageDoc): Promise<PageDoc> {
     if (window.folio) {
       return window.folio.savePage(page);
