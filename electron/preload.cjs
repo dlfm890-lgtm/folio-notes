@@ -27,8 +27,10 @@ contextBridge.exposeInMainWorld('folio', {
   transcribeAudio: (payload) => ipcRenderer.invoke('ai:transcribe', payload),
   testAI: (payload) => ipcRenderer.invoke('ai:test', payload),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
+  copyText: (text) => ipcRenderer.invoke('app:copyText', text),
   // Cloud Sync, History, PDF, Quick Capture
   getCloudStatus: () => ipcRenderer.invoke('cloud:getStatus'),
+  setCloudFolderName: (folderName) => ipcRenderer.invoke('cloud:setFolderName', folderName),
   connectCloudDrive: (payload) => ipcRenderer.invoke('cloud:connectDrive', payload),
   syncGit: (payload) => ipcRenderer.invoke('cloud:syncGit', payload),
   reloadVault: () => ipcRenderer.invoke('vault:reload'),

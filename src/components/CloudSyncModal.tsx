@@ -10,9 +10,11 @@ import {
   Loader2,
   AlertCircle,
   Download,
+  FolderEdit,
 } from 'lucide-react';
 import { CloudStatus, PageDoc } from '../types';
 import { storage } from '../utils/storage';
+import { isWindowsPlatform } from '../utils/platform';
 
 interface CloudSyncModalProps {
   open: boolean;
@@ -28,6 +30,17 @@ interface CloudSyncModalProps {
   onChooseCustomFolder: () => void;
 }
 
+interface UnifiedDriveItem {
+  id: string;
+  badge: string;
+  label: string;
+  providerKey: 'icloud' | 'google' | 'onedrive';
+  targetPath: string;
+  existingNoteCount: number;
+  pendingCloudCount: number;
+  accent: string;
+}
+
 export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   open,
   onClose,
@@ -36,6 +49,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   onChooseCustomFolder,
 }) => {
   const [status, setStatus] = useState<CloudStatus | null>(null);
+  const [folderNameInput, setFolderNameInput] = useState('FolioVault');
   const [copyExisting, setCopyExisting] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [gitRemote, setGitRemote] = useState('');
@@ -47,16 +61,40 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     storage.getCloudStatus().then((s) => {
       setStatus(s);
       setGitRemote(s.gitRemote || '');
+      setFolderNameInput(s.vaultFolderName || 'FolioVault');
     });
   }, [open]);
 
   if (!open) return null;
 
-  const handleConnectDrive = async (label: string, targetPath: string, hasExistingNotes = false) => {
+  const isWin = isWindowsPlatform();
+
+  const handleApplyFolderName = async () => {
+    const clean = folderNameInput.trim() || 'FolioVault';
+    setBusyAction('folderName');
+    try {
+      const updated = await storage.setCloudFolderName(clean);
+      setStatus(updated);
+      setFolderNameInput(updated.vaultFolderName || clean);
+      setMessage({
+        kind: 'ok',
+        text: `공통 클라우드 폴더 이름이 "${updated.vaultFolderName || clean}"(으)로 통일되었습니다. 아래에서 원하는 클라우드를 연결해 주세요.`,
+      });
+    } catch (err: any) {
+      setMessage({ kind: 'err', text: err?.message || '폴더 이름 변경 실패' });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleConnectDrive = async (
+    label: string,
+    targetPath: string,
+    hasExistingNotes = false
+  ) => {
     setBusyAction(label);
     setMessage(null);
     try {
-      // If cloud already has notes from another computer, load without overwriting
       const shouldCopy = hasExistingNotes ? false : copyExisting;
       const res = await storage.connectCloudDrive(targetPath, shouldCopy);
       setStatus(res.cloudStatus);
@@ -66,7 +104,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
         text:
           res.loadedExistingCount && res.loadedExistingCount > 0
             ? `${label}에서 기존 노트 ${res.loadedExistingCount}개를 불러왔습니다!`
-            : `${label} 동기화 보관함으로 전환되었습니다!`,
+            : `${label} 동기화 폴더로 연결되었습니다!`,
       });
     } catch (err: any) {
       setMessage({ kind: 'err', text: err?.message || '동기화 전환 중 오류가 발생했습니다.' });
@@ -82,9 +120,13 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       const res = await storage.reloadVault();
       setStatus(res.cloudStatus);
       onGitSynced(res.pages, '클라우드 보관함의 최신 노트를 다시 불러왔습니다.', res.folders);
+      const pending = res.cloudStatus.pendingCloudCount || 0;
       setMessage({
         kind: 'ok',
-        text: `보관함 새로고침 완료 (노트 ${res.pages.filter((p) => !p.isTrashed).length}개, 폴더 ${res.folders.length}개)`,
+        text:
+          pending > 0
+            ? `새로고침 완료 (노트 ${res.pages.filter((p) => !p.isTrashed).length}개 · iCloud 다운로드 대기 ${pending}개 — 잠시 후 다시 불러오기를 눌러주세요)`
+            : `보관함 새로고침 완료 (노트 ${res.pages.filter((p) => !p.isTrashed).length}개, 폴더 ${res.folders.length}개)`,
       });
     } catch (err: any) {
       setMessage({ kind: 'err', text: err?.message || '보관함 새로고침 실패' });
@@ -113,6 +155,47 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     }
   };
 
+  // Build unified cloud drive list (iCloud + Google Drive + OneDrive)
+  const unifiedDrives: UnifiedDriveItem[] = [];
+  if (status?.icloud) {
+    unifiedDrives.push({
+      id: 'icloud',
+      badge: '☁️',
+      label: 'Apple iCloud Drive',
+      providerKey: 'icloud',
+      targetPath: status.icloud.vaultTargetPath,
+      existingNoteCount: status.icloud.existingNoteCount || 0,
+      pendingCloudCount: status.icloud.pendingCloudCount || 0,
+      accent: 'blue',
+    });
+  }
+  if (status?.googleDrives) {
+    for (const gd of status.googleDrives) {
+      unifiedDrives.push({
+        id: `gdrive-${gd.account}`,
+        badge: '🟢',
+        label: `Google Drive (${gd.account})`,
+        providerKey: 'google',
+        targetPath: gd.vaultTargetPath,
+        existingNoteCount: gd.existingNoteCount || 0,
+        pendingCloudCount: gd.pendingCloudCount || 0,
+        accent: 'emerald',
+      });
+    }
+  }
+  if (status?.onedrive) {
+    unifiedDrives.push({
+      id: 'onedrive',
+      badge: '🔷',
+      label: 'Microsoft OneDrive',
+      providerKey: 'onedrive',
+      targetPath: status.onedrive.vaultTargetPath,
+      existingNoteCount: status.onedrive.existingNoteCount || 0,
+      pendingCloudCount: status.onedrive.pendingCloudCount || 0,
+      accent: 'sky',
+    });
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
@@ -120,13 +203,13 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[580px] max-h-[88vh] flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl overflow-hidden"
+        className="w-full max-w-[620px] max-h-[88vh] flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-subtle)]">
           <div className="flex items-center gap-2 font-semibold text-[15px]">
             <Cloud size={17} className="text-blue-500" />
-            <span>클라우드 동기화 (Google Drive · iCloud · GitHub)</span>
+            <span>통합 클라우드 동기화 (iCloud · Google Drive · OneDrive · GitHub)</span>
           </div>
           <button
             type="button"
@@ -139,11 +222,25 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5 text-[13.5px]">
+          {/* Active Vault Bar */}
           {status && (
             <div className="p-3 rounded-xl bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[11.5px] text-[var(--text-muted)]">현재 사용 중인 보관함</div>
-                <div className="font-mono text-[12px] truncate mt-0.5">{status.currentVaultPath}</div>
+                <div className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-2">
+                  <span>현재 연결된 보관함</span>
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--bg-active)] text-[10.5px] font-medium">
+                    {status.activeProvider === 'google'
+                      ? 'Google Drive'
+                      : status.activeProvider === 'icloud'
+                      ? 'iCloud Drive'
+                      : status.activeProvider === 'onedrive'
+                      ? 'OneDrive'
+                      : '로컬'}
+                  </span>
+                </div>
+                <div className="font-mono text-[11.5px] truncate mt-0.5" title={status.currentVaultPath}>
+                  {status.currentVaultPath}
+                </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
@@ -151,7 +248,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   disabled={Boolean(busyAction)}
                   onClick={handleReloadVault}
                   className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] flex items-center gap-1"
-                  title="클라우드 폴더에서 최신 노트를 다시 읽어옵니다"
+                  title="클라우드 폴더에서 최신 노트와 iCloud 대기 파일을 다시 불러옵니다"
                 >
                   <RefreshCw size={13} className={busyAction === 'reload' ? 'animate-spin' : ''} />
                   다시 불러오기
@@ -162,7 +259,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] flex items-center gap-1"
                 >
                   <FolderOpen size={13} />
-                  {window.folio?.platform === 'win32' ? '탐색기' : 'Finder'}
+                  {isWin ? '탐색기' : 'Finder'}
                 </button>
               </div>
             </div>
@@ -185,80 +282,123 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
             </div>
           )}
 
-          <label className="flex items-center gap-2 text-[12.5px] text-[var(--text-muted)] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={copyExisting}
-              onChange={(e) => setCopyExisting(e.target.checked)}
-              className="rounded accent-blue-500 w-4 h-4"
-            />
-            <span>드라이브 전환 시 현재 노트(.md)와 이미지(_assets)를 자동으로 복사·병합</span>
-          </label>
+          {/* Unified Shared Folder Name (Mac <-> Windows Path Unification) */}
+          <section className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/40 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-semibold text-[13px] flex items-center gap-1.5">
+                <FolderEdit size={14} className="text-blue-500" />
+                <span>Mac · Windows 공통 클라우드 폴더 이름</span>
+              </div>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                두 컴퓨터가 같은 폴더명을 바라보도록 통일
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={folderNameInput}
+                onChange={(e) => setFolderNameInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleApplyFolderName()}
+                placeholder="예: FolioVault"
+                className="flex-1 px-3 py-1.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 text-[12.5px] font-mono"
+              />
+              <button
+                type="button"
+                disabled={Boolean(busyAction)}
+                onClick={handleApplyFolderName}
+                className="px-3 py-1.5 rounded-lg bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] text-[12px] font-medium shrink-0"
+              >
+                폴더명 적용
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onChooseCustomFolder();
+                }}
+                className="px-3 py-1.5 rounded-lg border border-blue-500/40 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 text-[12px] font-medium shrink-0"
+                title="iCloud / Google Drive / OneDrive 내 원하는 폴더를 직접 지정합니다"
+              >
+                폴더 직접 지정...
+              </button>
+            </div>
+            <label className="flex items-center gap-2 text-[12px] text-[var(--text-muted)] cursor-pointer pt-0.5">
+              <input
+                type="checkbox"
+                checked={copyExisting}
+                onChange={(e) => setCopyExisting(e.target.checked)}
+                className="rounded accent-blue-500 w-3.5 h-3.5"
+              />
+              <span>빈 클라우드 폴더에 처음 연결할 때 현재 로컬 노트를 자동 복사 (기존 노트가 있으면 덮어쓰지 않고 불러오기)</span>
+            </label>
+          </section>
 
-          {/* 1. Google Drive */}
+          {/* Unified Cloud Drives List */}
           <section className="space-y-2">
-            <h3 className="font-semibold text-[13.5px] flex items-center gap-2">
-              <span>🟢 Google Drive 동기화</span>
-              {status?.activeProvider === 'google' && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                  연결됨
-                </span>
-              )}
-            </h3>
+            <h3 className="font-semibold text-[13.5px]">감지된 클라우드 드라이브 (원클릭 통합 연결)</h3>
 
-            {status?.googleDrives && status.googleDrives.length > 0 ? (
+            {unifiedDrives.length > 0 ? (
               <div className="space-y-2">
-                {status.googleDrives.map((gd) => {
-                  const isCurrent = status.currentVaultPath === gd.vaultTargetPath;
-                  const existingCount = gd.existingNoteCount || 0;
+                {unifiedDrives.map((drive) => {
+                  const isCurrent =
+                    status &&
+                    status.currentVaultPath.replace(/\\/g, '/').toLowerCase() ===
+                      drive.targetPath.replace(/\\/g, '/').toLowerCase();
+                  const hasExisting = drive.existingNoteCount > 0 || drive.pendingCloudCount > 0;
                   return (
                     <div
-                      key={gd.account}
+                      key={drive.id}
                       className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
                         isCurrent
                           ? 'border-emerald-500 bg-emerald-500/5'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="font-medium text-[13px] truncate flex items-center gap-2">
-                          <span className="truncate">{gd.account}</span>
-                          {existingCount > 0 && !isCurrent && (
-                            <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
-                              기존 노트 {existingCount}개 발견
+                      <div className="min-w-0 flex-1">
+                        <div className="font-medium text-[13px] flex items-center gap-2 flex-wrap">
+                          <span>
+                            {drive.badge} {drive.label}
+                          </span>
+                          {drive.existingNoteCount > 0 && (
+                            <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                              노트 {drive.existingNoteCount}개
+                            </span>
+                          )}
+                          {drive.pendingCloudCount > 0 && (
+                            <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                              iCloud 대기 {drive.pendingCloudCount}개
                             </span>
                           )}
                         </div>
-                        <div className="text-[11.5px] text-[var(--text-muted)] truncate">
-                          내 드라이브/FolioVault · 실시간 양방향 동기화
+                        <div
+                          className="text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5"
+                          title={drive.targetPath}
+                        >
+                          {drive.targetPath}
                         </div>
                       </div>
                       <button
                         type="button"
-                        disabled={isCurrent || Boolean(busyAction)}
+                        disabled={Boolean(isCurrent) || Boolean(busyAction)}
                         onClick={() =>
-                          handleConnectDrive(
-                            `Google Drive (${gd.account})`,
-                            gd.vaultTargetPath,
-                            existingCount > 0
-                          )
+                          handleConnectDrive(drive.label, drive.targetPath, hasExisting)
                         }
                         className={`px-3 py-1.5 rounded-lg text-[12px] font-medium shrink-0 ${
                           isCurrent
                             ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 cursor-default'
-                            : existingCount > 0
+                            : hasExisting
                             ? 'bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50'
                             : 'bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50'
                         }`}
                       >
-                        {busyAction?.startsWith('Google Drive') ? (
+                        {busyAction === drive.label ? (
                           <Loader2 size={13} className="animate-spin" />
                         ) : isCurrent ? (
                           '사용 중'
-                        ) : existingCount > 0 ? (
+                        ) : hasExisting ? (
                           '클라우드에서 불러오기'
                         ) : (
-                          '이 드라이브로 연결'
+                          '이 클라우드로 연결'
                         )}
                       </button>
                     </div>
@@ -266,174 +406,32 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                 })}
               </div>
             ) : (
-              <div className="p-3 rounded-xl border border-dashed border-[var(--border-subtle)] text-[12.5px] text-[var(--text-muted)]">
-                이 컴퓨터에 Google Drive 데스크톱 앱 폴더가 감지되지 않았습니다. Google Drive 앱을 설치하거나 아래 <strong>직접 폴더 선택...</strong>으로 동기화 폴더를 지정해 주세요.
+              <div className="p-3.5 rounded-xl border border-dashed border-[var(--border-subtle)] text-[12.5px] text-[var(--text-muted)] space-y-1">
+                <div>자동 감지된 클라우드 드라이브(iCloud · Google Drive · OneDrive)가 없습니다.</div>
+                <div>
+                  위 <strong>폴더 직접 지정...</strong> 버튼을 눌러 클라우드 동기화 폴더를 직접 선택해 주세요.
+                </div>
               </div>
             )}
-          </section>
 
-          {/* 2. iCloud Drive */}
-          <section className="space-y-2">
-            <h3 className="font-semibold text-[13.5px] flex items-center gap-2">
-              <span>☁️ iCloud Drive 동기화</span>
-              {status?.activeProvider === 'icloud' && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400">
-                  연결됨
-                </span>
-              )}
-            </h3>
-
-            {status?.icloud ? (
-              <div
-                className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
-                  status.currentVaultPath === status.icloud.vaultTargetPath
-                    ? 'border-blue-500 bg-blue-500/5'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="font-medium text-[13px] flex items-center gap-2">
-                    <span>Apple iCloud Drive</span>
-                    {(status.icloud.existingNoteCount || 0) > 0 &&
-                      status.currentVaultPath !== status.icloud.vaultTargetPath && (
-                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400">
-                          기존 노트 {status.icloud.existingNoteCount}개 발견
-                        </span>
-                      )}
-                  </div>
-                  <div className="text-[11.5px] text-[var(--text-muted)] truncate">
-                    iCloud Drive/FolioVault · Mac · Windows · iPhone 자동 동기화
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={status.currentVaultPath === status.icloud.vaultTargetPath || Boolean(busyAction)}
-                  onClick={() =>
-                    handleConnectDrive(
-                      'iCloud Drive',
-                      status.icloud!.vaultTargetPath,
-                      (status.icloud!.existingNoteCount || 0) > 0
-                    )
-                  }
-                  className={`px-3 py-1.5 rounded-lg text-[12px] font-medium shrink-0 ${
-                    status.currentVaultPath === status.icloud.vaultTargetPath
-                      ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 cursor-default'
-                      : 'bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50'
-                  }`}
-                >
-                  {busyAction === 'iCloud Drive' ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : status.currentVaultPath === status.icloud.vaultTargetPath ? (
-                    '사용 중'
-                  ) : (status.icloud.existingNoteCount || 0) > 0 ? (
-                    'iCloud에서 불러오기'
-                  ) : (
-                    'iCloud로 연결'
-                  )}
-                </button>
-              </div>
-            ) : (
-              <div className="p-3 rounded-xl border border-dashed border-[var(--border-subtle)] text-[12.5px] text-[var(--text-muted)]">
-                iCloud Drive가 활성화되어 있지 않습니다.
-              </div>
-            )}
-          </section>
-
-          {/* 2.5 OneDrive (Windows & macOS) */}
-          {status?.onedrive && (
-            <section className="space-y-2">
-              <h3 className="font-semibold text-[13.5px] flex items-center gap-2">
-                <span>🔷 Microsoft OneDrive 동기화</span>
-                {status.activeProvider === 'onedrive' && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-600 dark:text-sky-400">
-                    연결됨
-                  </span>
-                )}
-              </h3>
-              <div
-                className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
-                  status.currentVaultPath === status.onedrive.vaultTargetPath
-                    ? 'border-sky-500 bg-sky-500/5'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="font-medium text-[13px] flex items-center gap-2">
-                    <span>OneDrive</span>
-                    {(status.onedrive.existingNoteCount || 0) > 0 &&
-                      status.currentVaultPath !== status.onedrive.vaultTargetPath && (
-                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-sky-500/15 text-sky-600 dark:text-sky-400">
-                          기존 노트 {status.onedrive.existingNoteCount}개 발견
-                        </span>
-                      )}
-                  </div>
-                  <div className="text-[11.5px] text-[var(--text-muted)] truncate">
-                    OneDrive/FolioVault · Windows · Mac 자동 동기화
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={status.currentVaultPath === status.onedrive.vaultTargetPath || Boolean(busyAction)}
-                  onClick={() =>
-                    handleConnectDrive(
-                      'OneDrive',
-                      status.onedrive!.vaultTargetPath,
-                      (status.onedrive!.existingNoteCount || 0) > 0
-                    )
-                  }
-                  className={`px-3 py-1.5 rounded-lg text-[12px] font-medium shrink-0 ${
-                    status.currentVaultPath === status.onedrive.vaultTargetPath
-                      ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400 cursor-default'
-                      : 'bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50'
-                  }`}
-                >
-                  {busyAction === 'OneDrive' ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : status.currentVaultPath === status.onedrive.vaultTargetPath ? (
-                    '사용 중'
-                  ) : (status.onedrive.existingNoteCount || 0) > 0 ? (
-                    'OneDrive에서 불러오기'
-                  ) : (
-                    'OneDrive로 연결'
-                  )}
-                </button>
-              </div>
-            </section>
-          )}
-
-          {/* 3. Local Folder */}
-          <section className="space-y-2">
-            <h3 className="font-semibold text-[13.5px] flex items-center gap-2">
-              <HardDrive size={14} />
-              <span>로컬 폴더 / 사용자 지정</span>
-            </h3>
-            <div className="flex items-center gap-2">
-              {status && status.currentVaultPath !== status.localDefault && (
+            {status && status.currentVaultPath !== status.localDefault && (
+              <div className="pt-1">
                 <button
                   type="button"
                   disabled={Boolean(busyAction)}
-                  onClick={() => handleConnectDrive('로컬 기본 보관함', status.localDefault)}
-                  className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[12.5px]"
+                  onClick={() => handleConnectDrive('로컬 기본 보관함', status.localDefault, false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-muted)]"
                 >
-                  기본 로컬 폴더(~/Documents/FolioVault)로 복귀
+                  <HardDrive size={13} />
+                  기본 로컬 폴더로 복귀 ({status.localDefault})
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onChooseCustomFolder();
-                }}
-                className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[12.5px]"
-              >
-                직접 폴더 선택...
-              </button>
-            </div>
+              </div>
+            )}
           </section>
 
           <hr className="border-[var(--border-subtle)]" />
 
-          {/* 4. GitHub / Git Sync */}
+          {/* GitHub / Git Sync */}
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-[13.5px] flex items-center gap-1.5">
@@ -484,7 +482,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               </button>
             </div>
             <p className="text-[11.5px] text-[var(--text-muted)]">
-              ※ 새 컴퓨터에서 기존 노트를 가져올 때는 GitHub 저장소 URL을 입력하고 <strong>GitHub에서 불러오기</strong>를 누르면 모든 폴더와 노트가 즉시 복원됩니다.
+              ※ iCloud / Google Drive 동기화가 OS별 경로·다운로드 지연으로 느릴 경우, GitHub 비공개 저장소를 연결하면 Mac ↔ Windows 간 모든 폴더와 노트를 가장 확실하게 동기화할 수 있습니다.
             </p>
           </section>
         </div>

@@ -511,6 +511,9 @@ export const App: React.FC = () => {
       vaultPath: res.vaultPath,
       vaultName: res.vaultName,
     }));
+    if (res.cloudStatus) {
+      setCloudStatus(res.cloudStatus);
+    }
     setPages(res.pages);
     if (res.folders) {
       setFolders(res.folders);

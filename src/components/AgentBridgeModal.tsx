@@ -52,12 +52,12 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
   if (!open) return null;
 
   const copyText = async (key: string, text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await storage.copyText(text);
+    if (ok) {
       setCopiedKey(key);
       onToast(`${label} 복사되었습니다.`);
       setTimeout(() => setCopiedKey(null), 1800);
-    } catch {
+    } else {
       onToast('클립보드 복사에 실패했습니다.');
     }
   };

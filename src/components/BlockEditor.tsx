@@ -1143,7 +1143,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
               type="button"
               onClick={() => {
                 const selectedBlocks = blocks.filter((b) => selectedBlockIds.includes(b.id));
-                navigator.clipboard.writeText(blocksToMarkdown(selectedBlocks));
+                storage.copyText(blocksToMarkdown(selectedBlocks));
                 setSelectedBlockIds([]);
               }}
               className="px-2.5 py-1 rounded-md bg-[var(--bg-sidebar)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)]"
@@ -1616,7 +1616,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(block.content);
+                          storage.copyText(block.content);
                           setCopiedCodeId(block.id);
                           setTimeout(() => setCopiedCodeId(null), 1500);
                         }}

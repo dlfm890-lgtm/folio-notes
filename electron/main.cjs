@@ -10,6 +10,7 @@ const {
   session,
   systemPreferences,
   globalShortcut,
+  clipboard,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -50,6 +51,7 @@ let config = {
   cloud: {
     gitRemote: '',
     lastGitSyncAt: null,
+    vaultFolderName: 'FolioVault',
   },
   bridge: {
     enabled: false,
@@ -149,6 +151,7 @@ function loadConfig() {
         cloud: {
           gitRemote: parsed.cloud?.gitRemote || '',
           lastGitSyncAt: parsed.cloud?.lastGitSyncAt || null,
+          vaultFolderName: sanitizeFilename(parsed.cloud?.vaultFolderName || 'FolioVault') || 'FolioVault',
         },
         bridge: {
           enabled: Boolean(parsed.bridge?.enabled),
@@ -243,8 +246,59 @@ function ensureVaultStructure(vaultPath, skipSeed = false) {
 
 // ================= CLOUD & HISTORY HELPERS =================
 
+function countICloudStubs(dirPath) {
+  if (!fs.existsSync(dirPath)) return 0;
+  let count = 0;
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === '_assets' || entry.name === '.history' || entry.name === '.git' || entry.name === 'node_modules') {
+        continue;
+      }
+      if (entry.isFile() && entry.name.endsWith('.md.icloud')) count += 1;
+      else if (entry.isDirectory() && !entry.name.startsWith('.')) {
+        count += countICloudStubs(path.join(dirPath, entry.name));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return count;
+}
+
+function hydrateICloudFolder(dirPath) {
+  if (process.platform !== 'darwin' || !dirPath || !fs.existsSync(dirPath)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const targets = [dirPath];
+    const collectStubs = (d) => {
+      try {
+        for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+          const full = path.join(d, entry.name);
+          if (entry.isFile() && entry.name.endsWith('.icloud')) {
+            targets.push(full);
+          } else if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== '_assets') {
+            collectStubs(full);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    };
+    collectStubs(dirPath);
+    // Trigger macOS iCloud brctl download in background, wait briefly for small .md files
+    execFile('/usr/bin/brctl', ['download', ...targets.slice(0, 60)], { timeout: 6000 }, () => {
+      setTimeout(resolve, 650);
+    });
+  });
+}
+
+function getVaultFolderName() {
+  return sanitizeFilename(config.cloud?.vaultFolderName || 'FolioVault') || 'FolioVault';
+}
+
 function detectCloudDrives() {
   const home = os.homedir();
+  const folderName = getVaultFolderName();
   const googleDrives = [];
 
   if (process.platform === 'win32') {
@@ -257,12 +311,13 @@ function detectCloudDrives() {
         for (const subName of ['내 드라이브', 'My Drive']) {
           const myDrivePath = path.join(root, subName);
           if (fs.existsSync(myDrivePath)) {
-            const vaultTargetPath = path.join(myDrivePath, 'FolioVault');
+            const vaultTargetPath = path.join(myDrivePath, folderName);
             googleDrives.push({
               account: `Google Drive (${drive}:)`,
               rootPath: myDrivePath,
               vaultTargetPath,
               existingNoteCount: countMarkdownFiles(vaultTargetPath),
+              pendingCloudCount: 0,
             });
             break;
           }
@@ -271,15 +326,17 @@ function detectCloudDrives() {
         // ignore inaccessible drive letters
       }
     }
-    const userGDrive = path.join(home, 'Google Drive');
-    if (googleDrives.length === 0 && fs.existsSync(userGDrive)) {
-      const vaultTargetPath = path.join(userGDrive, 'FolioVault');
-      googleDrives.push({
-        account: 'Google Drive',
-        rootPath: userGDrive,
-        vaultTargetPath,
-        existingNoteCount: countMarkdownFiles(vaultTargetPath),
-      });
+    for (const fallback of [path.join(home, 'Google Drive'), path.join(home, 'My Drive')]) {
+      if (googleDrives.length === 0 && fs.existsSync(fallback)) {
+        const vaultTargetPath = path.join(fallback, folderName);
+        googleDrives.push({
+          account: 'Google Drive',
+          rootPath: fallback,
+          vaultTargetPath,
+          existingNoteCount: countMarkdownFiles(vaultTargetPath),
+          pendingCloudCount: 0,
+        });
+      }
     }
   } else {
     const cloudStorageDir = path.join(home, 'Library', 'CloudStorage');
@@ -308,12 +365,13 @@ function detectCloudDrives() {
           }
 
           if (myDrivePath) {
-            const vaultTargetPath = path.join(myDrivePath, 'FolioVault');
+            const vaultTargetPath = path.join(myDrivePath, folderName);
             googleDrives.push({
               account,
               rootPath: myDrivePath,
               vaultTargetPath,
               existingNoteCount: countMarkdownFiles(vaultTargetPath),
+              pendingCloudCount: 0,
             });
           }
         }
@@ -323,10 +381,16 @@ function detectCloudDrives() {
     }
   }
 
-  // Detect iCloud Drive
+  // Detect iCloud Drive (macOS & Windows)
   let icloudRoot = null;
   if (process.platform === 'win32') {
-    for (const candidate of [path.join(home, 'iCloudDrive'), path.join(home, 'iCloud Drive')]) {
+    const winIcloudCandidates = [
+      path.join(home, 'iCloudDrive'),
+      path.join(home, 'iCloud Drive'),
+      process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'iCloudDrive') : '',
+      process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'iCloud Drive') : '',
+    ].filter(Boolean);
+    for (const candidate of winIcloudCandidates) {
       if (fs.existsSync(candidate)) {
         icloudRoot = candidate;
         break;
@@ -339,11 +403,12 @@ function detectCloudDrives() {
 
   const icloud = icloudRoot
     ? (() => {
-        const vaultTargetPath = path.join(icloudRoot, 'FolioVault');
+        const vaultTargetPath = path.join(icloudRoot, folderName);
         return {
           rootPath: icloudRoot,
           vaultTargetPath,
           existingNoteCount: countMarkdownFiles(vaultTargetPath),
+          pendingCloudCount: countICloudStubs(vaultTargetPath),
         };
       })()
     : null;
@@ -359,11 +424,12 @@ function detectCloudDrives() {
     ].filter(Boolean);
     for (const odRoot of odCandidates) {
       if (fs.existsSync(odRoot)) {
-        const vaultTargetPath = path.join(odRoot, 'FolioVault');
+        const vaultTargetPath = path.join(odRoot, folderName);
         onedrive = {
           rootPath: odRoot,
           vaultTargetPath,
           existingNoteCount: countMarkdownFiles(vaultTargetPath),
+          pendingCloudCount: 0,
         };
         break;
       }
@@ -377,11 +443,12 @@ function detectCloudDrives() {
           .find((e) => e.isDirectory() && e.name.startsWith('OneDrive-'));
         if (odEntry) {
           const odRoot = path.join(cloudStorageDir, odEntry.name);
-          const vaultTargetPath = path.join(odRoot, 'FolioVault');
+          const vaultTargetPath = path.join(odRoot, folderName);
           onedrive = {
             rootPath: odRoot,
             vaultTargetPath,
             existingNoteCount: countMarkdownFiles(vaultTargetPath),
+            pendingCloudCount: 0,
           };
         }
       } catch {
@@ -390,7 +457,7 @@ function detectCloudDrives() {
     }
   }
 
-  const localDefault = path.join(app.getPath('documents'), 'FolioVault');
+  const localDefault = path.join(app.getPath('documents'), folderName);
 
   // Identify current provider
   let activeProvider = 'local';
@@ -414,6 +481,8 @@ function detectCloudDrives() {
   return {
     activeProvider,
     currentVaultPath: config.vaultPath,
+    vaultFolderName: folderName,
+    pendingCloudCount: countICloudStubs(config.vaultPath),
     googleDrives,
     icloud,
     onedrive,
@@ -840,6 +909,17 @@ function listAllFolders(baseDir = config.vaultPath, relPrefix = '') {
   return results.sort((a, b) => a.localeCompare(b));
 }
 
+function readFileWithRetry(fullPath, retries = 2) {
+  for (let i = 0; i <= retries; i++) {
+    try {
+      return fs.readFileSync(fullPath, 'utf-8');
+    } catch (err) {
+      if (i === retries) throw err;
+    }
+  }
+  return '';
+}
+
 function scanDirectory(dirPath, isTrashedDir, relFolder = '') {
   if (!fs.existsSync(dirPath)) return [];
   const entries = fs.readdirSync(dirPath, { withFileTypes: true });
@@ -856,7 +936,7 @@ function scanDirectory(dirPath, isTrashedDir, relFolder = '') {
     }
     if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
     try {
-      const raw = fs.readFileSync(fullPath, 'utf-8');
+      const raw = readFileWithRetry(fullPath, 2);
       const parsed = matter(raw);
       const data = parsed.data || {};
       const stat = fs.statSync(fullPath);
@@ -1700,18 +1780,24 @@ ipcMain.handle('vault:getInfo', () => {
 
 ipcMain.handle('vault:chooseFolder', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: '마크다운 보관함(Vault) 폴더 선택',
+    title: '마크다운 보관함(Vault) / 클라우드 동기화 폴더 선택',
     defaultPath: config.vaultPath,
     properties: ['openDirectory', 'createDirectory'],
   });
   if (result.canceled || !result.filePaths.length) return null;
-  config.vaultPath = result.filePaths[0];
-  ensureVaultStructure(config.vaultPath);
+  const chosen = result.filePaths[0];
+  if (chosen.toLowerCase().includes('com~apple~clouddocs') || countICloudStubs(chosen) > 0) {
+    await hydrateICloudFolder(chosen);
+  }
+  const hasNotes = hasAnyMarkdownFile(chosen) || countICloudStubs(chosen) > 0;
+  config.vaultPath = chosen;
+  ensureVaultStructure(config.vaultPath, hasNotes);
   saveConfig();
   startVaultWatcher();
   return {
     vaultPath: config.vaultPath,
     vaultName: path.basename(config.vaultPath),
+    cloudStatus: detectCloudDrives(),
     pages: listAllPages(),
     folders: listAllFolders(),
   };
@@ -2098,15 +2184,37 @@ ipcMain.handle('app:openExternal', async (_e, url) => {
   return false;
 });
 
+ipcMain.handle('app:copyText', (_e, text) => {
+  clipboard.writeText(String(text ?? ''));
+  return true;
+});
+
 // ================= CLOUD, HISTORY & PDF IPC HANDLERS =================
 
 ipcMain.handle('cloud:getStatus', () => detectCloudDrives());
+
+ipcMain.handle('cloud:setFolderName', (_e, folderName) => {
+  const clean = sanitizeFilename(folderName || 'FolioVault') || 'FolioVault';
+  config.cloud = { ...(config.cloud || {}), vaultFolderName: clean };
+  saveConfig();
+  return detectCloudDrives();
+});
 
 ipcMain.handle('cloud:connectDrive', async (_e, { targetPath, copyExisting = true }) => {
   if (!targetPath) throw new Error('대상 폴더 경로가 올바르지 않습니다.');
   const prevPath = config.vaultPath;
   fs.mkdirSync(targetPath, { recursive: true });
-  const targetAlreadyHasNotes = hasAnyMarkdownFile(targetPath);
+
+  // On macOS iCloud Drive, trigger download of any cloud-only .icloud stubs before scanning!
+  const isIcloudTarget =
+    targetPath.toLowerCase().includes('com~apple~clouddocs') ||
+    countICloudStubs(targetPath) > 0;
+  if (isIcloudTarget) {
+    await hydrateICloudFolder(targetPath);
+  }
+
+  const targetAlreadyHasNotes =
+    hasAnyMarkdownFile(targetPath) || countICloudStubs(targetPath) > 0;
 
   if (
     copyExisting &&
@@ -2337,7 +2445,13 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl, mode = 'sync' }) => {
   };
 });
 
-ipcMain.handle('vault:reload', () => {
+ipcMain.handle('vault:reload', async () => {
+  const isIcloud =
+    (config.vaultPath || '').toLowerCase().includes('com~apple~clouddocs') ||
+    countICloudStubs(config.vaultPath) > 0;
+  if (isIcloud) {
+    await hydrateICloudFolder(config.vaultPath);
+  }
   ensureVaultStructure(config.vaultPath, true);
   return {
     pages: listAllPages(),

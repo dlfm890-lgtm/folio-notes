@@ -529,6 +529,41 @@ export const storage = {
     return true;
   },
 
+  async copyText(text: string): Promise<boolean> {
+    if (window.folio?.copyText) {
+      return window.folio.copyText(text);
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // fall through to textarea fallback
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  },
+
+  async setCloudFolderName(folderName: string): Promise<CloudStatus> {
+    if (window.folio?.setCloudFolderName) {
+      return window.folio.setCloudFolderName(folderName);
+    }
+    return storage.getCloudStatus();
+  },
+
   async getCloudStatus(): Promise<CloudStatus> {
     if (window.folio) {
       return window.folio.getCloudStatus();

@@ -395,7 +395,7 @@ export const AIAssistantPanel: React.FC<AIAssistantPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard.writeText(msg.text);
+                      storage.copyText(msg.text);
                       setCopiedId(msg.id);
                       setTimeout(() => setCopiedId(null), 1500);
                     }}

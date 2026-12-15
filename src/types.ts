@@ -200,17 +200,21 @@ export interface GoogleDriveEntry {
   rootPath: string;
   vaultTargetPath: string;
   existingNoteCount?: number;
+  pendingCloudCount?: number;
 }
 
 export interface CloudDriveEntry {
   rootPath: string;
   vaultTargetPath: string;
   existingNoteCount?: number;
+  pendingCloudCount?: number;
 }
 
 export interface CloudStatus {
   activeProvider: 'google' | 'icloud' | 'onedrive' | 'local';
   currentVaultPath: string;
+  vaultFolderName?: string;
+  pendingCloudCount?: number;
   googleDrives: GoogleDriveEntry[];
   icloud: CloudDriveEntry | null;
   onedrive?: CloudDriveEntry | null;
@@ -232,7 +236,13 @@ export interface FolioBridge {
   isElectron: boolean;
   platform?: string;
   getVaultInfo: () => Promise<VaultInfo>;
-  chooseVaultFolder: () => Promise<{ vaultPath: string; vaultName: string; pages: PageDoc[]; folders?: string[] } | null>;
+  chooseVaultFolder: () => Promise<{
+    vaultPath: string;
+    vaultName: string;
+    cloudStatus?: CloudStatus;
+    pages: PageDoc[];
+    folders?: string[];
+  } | null>;
   openInFinder: (filePath?: string) => Promise<boolean>;
   listPages: () => Promise<PageDoc[]>;
   listFolders: () => Promise<string[]>;
@@ -265,7 +275,9 @@ export interface FolioBridge {
     ms: number;
   }>;
   openExternal: (url: string) => Promise<boolean>;
+  copyText: (text: string) => Promise<boolean>;
   getCloudStatus: () => Promise<CloudStatus>;
+  setCloudFolderName: (folderName: string) => Promise<CloudStatus>;
   connectCloudDrive: (payload: { targetPath: string; copyExisting?: boolean }) => Promise<{
     vaultPath: string;
     vaultName: string;

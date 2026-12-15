@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Copy, Check, FileCode2 } from 'lucide-react';
 import { PageDoc } from '../types';
+import { storage } from '../utils/storage';
 
 interface MarkdownSourceViewProps {
   page: PageDoc;
@@ -29,7 +30,7 @@ export const MarkdownSourceView: React.FC<MarkdownSourceViewProps> = ({
     .join('\n');
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(`${frontmatterPreview}\n\n${page.content}`);
+    storage.copyText(`${frontmatterPreview}\n\n${page.content}`);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
