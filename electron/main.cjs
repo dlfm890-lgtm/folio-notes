@@ -1545,18 +1545,41 @@ ipcMain.handle('vault:createFolder', (_e, relativePath) => {
   return listAllFolders();
 });
 
+function resolveExistingVaultSubpath(relativePath) {
+  const clean = normalizeRelativeFolder(relativePath);
+  if (!clean) return null;
+  const direct = path.join(config.vaultPath, clean);
+  if (fs.existsSync(direct)) return direct;
+
+  // Fallback for macOS NFD vs NFC Unicode folder names
+  const segments = clean.split('/');
+  let curDir = config.vaultPath;
+  for (const seg of segments) {
+    if (!fs.existsSync(curDir)) return null;
+    const directNext = path.join(curDir, seg);
+    if (fs.existsSync(directNext)) {
+      curDir = directNext;
+      continue;
+    }
+    const targetNfc = seg.normalize('NFC');
+    const entries = fs.readdirSync(curDir, { withFileTypes: true });
+    const matched = entries.find((e) => e.isDirectory() && e.name.normalize('NFC') === targetNfc);
+    if (!matched) return null;
+    curDir = path.join(curDir, matched.name);
+  }
+  return curDir;
+}
+
 ipcMain.handle('vault:renameFolder', (_e, { oldPath, newName }) => {
   const cleanOld = normalizeRelativeFolder(oldPath);
   const cleanBase = sanitizeFilename(newName);
   if (!cleanOld || !cleanBase) throw new Error('올바른 폴더 이름을 입력해 주세요.');
-  const parentRel = cleanOld.includes('/') ? cleanOld.slice(0, cleanOld.lastIndexOf('/')) : '';
-  const cleanNew = parentRel ? `${parentRel}/${cleanBase}` : cleanBase;
-  if (cleanOld === cleanNew) {
+  const srcFull = resolveExistingVaultSubpath(oldPath);
+  if (!srcFull || !fs.existsSync(srcFull)) throw new Error('원본 폴더를 찾을 수 없습니다.');
+  const destFull = path.join(path.dirname(srcFull), cleanBase);
+  if (path.resolve(srcFull) === path.resolve(destFull)) {
     return { folders: listAllFolders(), pages: listAllPages() };
   }
-  const srcFull = path.join(config.vaultPath, cleanOld);
-  const destFull = path.join(config.vaultPath, cleanNew);
-  if (!fs.existsSync(srcFull)) throw new Error('원본 폴더를 찾을 수 없습니다.');
   if (fs.existsSync(destFull)) throw new Error('같은 이름의 폴더가 이미 존재합니다.');
   lastSelfWriteAt = Date.now();
   fs.renameSync(srcFull, destFull);
@@ -1564,11 +1587,13 @@ ipcMain.handle('vault:renameFolder', (_e, { oldPath, newName }) => {
 });
 
 ipcMain.handle('vault:deleteFolder', (_e, relativePath) => {
-  const clean = normalizeRelativeFolder(relativePath);
-  if (!clean) throw new Error('삭제할 폴더 경로가 올바르지 않습니다.');
-  const fullPath = path.join(config.vaultPath, clean);
-  if (!fs.existsSync(fullPath)) {
-    return { folders: listAllFolders(), pages: listAllPages() };
+  const fullPath = resolveExistingVaultSubpath(relativePath);
+  if (!fullPath || !fs.existsSync(fullPath)) {
+    throw new Error('삭제할 폴더를 찾을 수 없습니다.');
+  }
+  // Safety guard: never delete the vault root itself
+  if (path.resolve(fullPath) === path.resolve(config.vaultPath)) {
+    throw new Error('루트 보관함 폴더는 삭제할 수 없습니다.');
   }
   // Move any .md files inside the folder (recursively) into .trash before removing directory
   const trashDir = path.join(config.vaultPath, '.trash');
@@ -1579,8 +1604,13 @@ ipcMain.handle('vault:deleteFolder', (_e, relativePath) => {
       if (entry.isDirectory()) {
         moveMarkdownToTrash(p);
       } else if (entry.isFile() && entry.name.endsWith('.md')) {
-        const dest = uniqueFilePath(trashDir, path.basename(entry.name, '.md'));
-        fs.renameSync(p, dest);
+        try {
+          const dest = uniqueFilePath(trashDir, path.basename(entry.name, '.md'));
+          fs.copyFileSync(p, dest);
+          fs.unlinkSync(p);
+        } catch (err) {
+          console.error('Failed to move md to trash:', err);
+        }
       }
     }
   };

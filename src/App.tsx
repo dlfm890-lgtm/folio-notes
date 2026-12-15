@@ -17,6 +17,7 @@ import { AISettingsModal } from './components/AISettingsModal';
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { HistoryModal } from './components/HistoryModal';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
+import { GuideModal } from './components/GuideModal';
 
 export const App: React.FC = () => {
   const [pages, setPages] = useState<PageDoc[]>([]);
@@ -42,6 +43,7 @@ export const App: React.FC = () => {
   const [cloudOpen, setCloudOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
   const [aiSettings, setAiSettings] = useState<AISettings>({
     geminiApiKey: '',
@@ -810,6 +812,7 @@ export const App: React.FC = () => {
           onOpenDailyNote={handleOpenDailyNote}
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenCloudSync={() => setCloudOpen(true)}
+          onOpenGuide={() => setGuideOpen(true)}
           onCreateFolder={handleCreateFolder}
           onRenameFolder={handleRenameFolder}
           onDeleteFolder={handleDeleteFolder}
@@ -1039,6 +1042,14 @@ export const App: React.FC = () => {
         open={quickCaptureOpen}
         onClose={() => setQuickCaptureOpen(false)}
         onSubmitToDaily={handleQuickCaptureSubmit}
+      />
+
+      {/* In-App User & API Setup Guide Modal */}
+      <GuideModal
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onOpenAISettings={() => setSettingsOpen(true)}
+        onOpenCloudSync={() => setCloudOpen(true)}
       />
 
       {/* Cmd+K Command Palette */}

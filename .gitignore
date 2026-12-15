@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release/
+release-installer/
 build/icon.iconset/
 build/icon_1024.png
 .DS_Store

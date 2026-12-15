@@ -26,6 +26,7 @@ import {
   Palette,
   Folder,
   FolderPlus,
+  BookOpen,
 } from 'lucide-react';
 import { CloudStatus, PageDoc, ThemeMode, VaultInfo } from '../types';
 import { THEME_PRESETS } from '../constants/presets';
@@ -44,6 +45,7 @@ interface SidebarProps {
   onOpenDailyNote: () => void;
   onOpenQuickCapture: () => void;
   onOpenCloudSync: () => void;
+  onOpenGuide: () => void;
   onCreateFolder: (relativePath: string) => void;
   onRenameFolder: (oldPath: string, newName: string) => void;
   onDeleteFolder: (relativePath: string) => void;
@@ -78,6 +80,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenDailyNote,
   onOpenQuickCapture,
   onOpenCloudSync,
+  onOpenGuide,
   onCreateFolder,
   onRenameFolder,
   onDeleteFolder,
@@ -113,7 +116,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [addingFolderParent, setAddingFolderParent] = useState<string | null>(null); // '' = root, 'a/b' = subfolder
   const [newFolderName, setNewFolderName] = useState('');
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
-  const [folderMenuPath, setFolderMenuPath] = useState<string | null>(null);
+  const [folderMenuState, setFolderMenuState] = useState<{
+    path: string;
+    name: string;
+    top: number;
+    left: number;
+  } | null>(null);
   const [renamingFolderPath, setRenamingFolderPath] = useState<string | null>(null);
   const [renameFolderText, setRenameFolderText] = useState('');
   const [dragOverFolderPath, setDragOverFolderPath] = useState<string | null>(null);
@@ -339,98 +347,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setFolderMenuPath(folderMenuPath === node.fullPath ? null : node.fullPath);
+                  if (folderMenuState?.path === node.fullPath) {
+                    setFolderMenuState(null);
+                    return;
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const menuHeight = 230;
+                  const top =
+                    rect.bottom + menuHeight > window.innerHeight - 12
+                      ? Math.max(12, rect.top - menuHeight)
+                      : rect.bottom + 4;
+                  const left = Math.min(window.innerWidth - 190, Math.max(12, rect.left - 130));
+                  setFolderMenuState({ path: node.fullPath, name: node.name, top, left });
                 }}
                 className="p-0.5 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                title="폴더 더보기"
+                title="폴더 더보기 (이름 변경 · 삭제)"
               >
                 <MoreHorizontal size={12} />
               </button>
             </div>
-
-            {/* Folder Context Menu */}
-            {folderMenuPath === node.fullPath && (
-              <>
-                <div
-                  className="fixed inset-0 z-30"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setFolderMenuPath(null);
-                  }}
-                />
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute right-1 top-7 z-40 w-44 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xl text-[12.5px]"
-                >
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                    onClick={() => {
-                      setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: true }));
-                      setNewFolderName('');
-                      setAddingFolderParent(node.fullPath);
-                      setFolderMenuPath(null);
-                    }}
-                  >
-                    <FolderPlus size={13} />
-                    하위 폴더 만들기
-                  </button>
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                    onClick={() => {
-                      setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: true }));
-                      onCreatePage(null, 'page', node.fullPath);
-                      setFolderMenuPath(null);
-                    }}
-                  >
-                    <Plus size={13} />
-                    새 페이지 만들기
-                  </button>
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                    onClick={() => {
-                      setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: true }));
-                      onCreatePage(null, 'database', node.fullPath);
-                      setFolderMenuPath(null);
-                    }}
-                  >
-                    <Database size={13} />
-                    새 데이터베이스
-                  </button>
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                    onClick={() => {
-                      setRenameFolderText(node.name);
-                      setRenamingFolderPath(node.fullPath);
-                      setFolderMenuPath(null);
-                    }}
-                  >
-                    <Pencil size={13} />
-                    폴더 이름 바꾸기
-                  </button>
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                    onClick={() => {
-                      onOpenFolderInExplorer(node.fullPath);
-                      setFolderMenuPath(null);
-                    }}
-                  >
-                    <FolderOpen size={13} />
-                    {window.folio?.platform === 'win32' ? '탐색기에서 열기' : 'Finder에서 열기'}
-                  </button>
-                  <div className="my-1 border-t border-[var(--border-subtle)]" />
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-rose-500 hover:bg-rose-500/10"
-                    onClick={() => {
-                      onDeleteFolder(node.fullPath);
-                      setFolderMenuPath(null);
-                    }}
-                  >
-                    <Trash2 size={13} />
-                    폴더 삭제
-                  </button>
-                </div>
-              </>
-            )}
           </div>
 
           {/* Inline Subfolder Input right inside this folder */}
@@ -1012,8 +947,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Footer: Cloud Sync, Trash, Vault Switch & Theme */}
+      {/* Footer: Guide, Cloud Sync, Trash, Vault Switch & Theme */}
       <div className="p-2 border-t border-[var(--border-subtle)] space-y-0.5">
+        <button
+          type="button"
+          onClick={onOpenGuide}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <BookOpen size={14} className="text-blue-500" />
+            사용 가이드 & API 연동
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenCloudSync}
@@ -1216,6 +1162,88 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ))
               )}
             </div>
+          </div>
+        </>
+      )}
+
+      {/* Fixed-position Folder Context Menu (never clipped by sidebar scroll!) */}
+      {folderMenuState && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setFolderMenuState(null)}
+          />
+          <div
+            style={{ top: folderMenuState.top, left: folderMenuState.left }}
+            className="fixed z-50 w-44 py-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl text-[12.5px]"
+          >
+            <button
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+              onClick={() => {
+                setExpandedFolders((prev) => ({ ...prev, [folderMenuState.path]: true }));
+                setNewFolderName('');
+                setAddingFolderParent(folderMenuState.path);
+                setFolderMenuState(null);
+              }}
+            >
+              <FolderPlus size={13} />
+              하위 폴더 만들기
+            </button>
+            <button
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+              onClick={() => {
+                setExpandedFolders((prev) => ({ ...prev, [folderMenuState.path]: true }));
+                onCreatePage(null, 'page', folderMenuState.path);
+                setFolderMenuState(null);
+              }}
+            >
+              <Plus size={13} />
+              새 페이지 만들기
+            </button>
+            <button
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+              onClick={() => {
+                setExpandedFolders((prev) => ({ ...prev, [folderMenuState.path]: true }));
+                onCreatePage(null, 'database', folderMenuState.path);
+                setFolderMenuState(null);
+              }}
+            >
+              <Database size={13} />
+              새 데이터베이스
+            </button>
+            <button
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+              onClick={() => {
+                setRenameFolderText(folderMenuState.name);
+                setRenamingFolderPath(folderMenuState.path);
+                setFolderMenuState(null);
+              }}
+            >
+              <Pencil size={13} />
+              폴더 이름 바꾸기
+            </button>
+            <button
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+              onClick={() => {
+                onOpenFolderInExplorer(folderMenuState.path);
+                setFolderMenuState(null);
+              }}
+            >
+              <FolderOpen size={13} />
+              {window.folio?.platform === 'win32' ? '탐색기에서 열기' : 'Finder에서 열기'}
+            </button>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <button
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-rose-500 hover:bg-rose-500/10"
+              onClick={() => {
+                const target = folderMenuState.path;
+                setFolderMenuState(null);
+                onDeleteFolder(target);
+              }}
+            >
+              <Trash2 size={13} />
+              폴더 삭제
+            </button>
           </div>
         </>
       )}
