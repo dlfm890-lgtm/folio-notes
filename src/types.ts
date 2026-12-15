@@ -159,6 +159,8 @@ export interface TranscribePayload {
   engine?: DictationEngine;
   cleanup?: boolean;
   previousText?: string;
+  mode?: 'live' | 'final';
+  contextTitle?: string;
 }
 
 export interface TranscribeResult {

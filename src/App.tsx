@@ -919,6 +919,7 @@ export const App: React.FC = () => {
       <DictationBar
         open={dictationOpen}
         settings={aiSettings}
+        pageTitle={activePage?.title}
         onClose={() => {
           dictationBaseRef.current = null;
           setDictationOpen(false);

@@ -1051,31 +1051,50 @@ async function runClaudeAPI({ prompt, context, pageTitle, model }) {
   return { text, modelUsed: targetModel, provider: 'claude' };
 }
 
-async function transcribeWithGemini({ base64Audio, mimeType, language, cleanup, previousText }) {
+async function transcribeWithGemini({
+  base64Audio,
+  mimeType,
+  language,
+  cleanup,
+  previousText,
+  mode = 'live',
+  contextTitle,
+}) {
   const ai = await getGoogleGenAIClient('v1beta');
   const langHint =
     language === 'ko-KR'
-      ? '주 언어는 한국어입니다.'
+      ? '주 언어는 한국어이며, 영어 전문용어나 고유명사가 섞여 있으면 자연스럽게 표기하세요.'
       : language === 'en-US'
       ? 'The primary language is English.'
-      : '화자가 말하는 언어(한국어/영어 등)를 자동 감지하세요.';
+      : '화자가 말하는 언어(한국어/영어 혼합 포함)를 자동 감지하세요.';
 
   const styleHint = cleanup
-    ? '불필요한 추임새("어...", "음...")만 가볍게 제거하고 자연스러운 문장부호와 띄어쓰기를 적용해 주세요.'
-    : '화자가 말한 그대로 받아쓰기 해주세요.';
+    ? '불필요한 추임새("어...", "음...", "그...")만 가볍게 제거하고 정확한 한국어 띄어쓰기와 문장부호를 적용해 주세요.'
+    : '화자가 말한 내용을 빠짐없이 원문 그대로 받아쓰기 해주세요.';
 
-  const contextHint = previousText
-    ? `앞선 문맥: "${previousText.slice(-120)}". 이 뒤를 자연스럽게 이어서 받아쓰세요.`
+  const topicHint = contextTitle
+    ? `현재 작성 중인 노트 주제: "${contextTitle}". 관련 용어나 고유명사를 문맥에 맞게 정확히 인식하세요.`
     : '';
 
-  const prompt = `이 오디오를 정확하게 텍스트로 받아쓰기 해주세요. ${langHint} ${styleHint} ${contextHint} 오디오가 무음이거나 알아들을 수 있는 말이 없으면 빈 문자열만 출력하고, 말이 있으면 설명이나 따옴표 없이 받아쓴 텍스트만 출력하세요.`;
+  const contextHint =
+    mode === 'live' && previousText
+      ? `앞선 문맥: "${previousText.slice(-140)}". 이 뒤를 자연스럽게 이어서 받아쓰세요.`
+      : '';
+
+  const finalPassHint =
+    mode === 'final'
+      ? '전체 녹음 오디오입니다. 처음부터 끝까지 누락 없이 정확하게 전사하고, 긴 발화라면 의미 단위로 자연스럽게 문단을 나눠 주세요.'
+      : '';
+
+  const prompt = `이 오디오를 정확하게 텍스트로 받아쓰기 해주세요. ${langHint} ${styleHint} ${topicHint} ${contextHint} ${finalPassHint} 오디오가 무음이거나 알아들을 수 있는 말이 없으면 빈 문자열만 출력하고, 말이 있으면 설명이나 따옴표 없이 받아쓴 텍스트만 출력하세요.`;
 
   const cleanMime = (mimeType || 'audio/wav').split(';')[0].trim();
 
+  // Prioritize dedicated speech model (gemini-3.5-transcribe), with fast multimodal fallbacks
   const modelsToTry = [
+    'gemini-3.5-transcribe',
     'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
-    'gemini-3.5-transcribe',
   ];
   let lastErr = null;
   for (const m of modelsToTry) {
@@ -1088,7 +1107,12 @@ async function transcribeWithGemini({ base64Audio, mimeType, language, cleanup, 
         ],
       });
       const text = (response.output_text || '').trim();
-      if (!text || text === 'SILENT' || text === '(무음)' || text === '[무음]') {
+      const isSilent = !text || text === 'SILENT' || text === '(무음)' || text === '[무음]';
+      if (isSilent) {
+        // In final pass on full audio, try fallback model once before concluding silence
+        if (mode === 'final' && m === 'gemini-3.5-transcribe') {
+          continue;
+        }
         return { text: '', engine: m };
       }
       return { text, engine: m };
@@ -1559,7 +1583,8 @@ ipcMain.handle('ai:run', async (_e, payload) => {
 });
 
 ipcMain.handle('ai:transcribe', async (_e, payload) => {
-  const { base64Audio, mimeType, language, engine, cleanup, previousText } = payload || {};
+  const { base64Audio, mimeType, language, engine, cleanup, previousText, mode, contextTitle } =
+    payload || {};
   const chosenEngine = engine || config.ai?.dictationEngine || 'gemini';
   if (chosenEngine === 'openai') {
     return transcribeWithOpenAI({ base64Audio, mimeType, language });
@@ -1569,6 +1594,8 @@ ipcMain.handle('ai:transcribe', async (_e, payload) => {
     mimeType,
     language,
     previousText,
+    mode,
+    contextTitle,
     cleanup: typeof cleanup === 'boolean' ? cleanup : config.ai?.dictationCleanup ?? true,
   });
 });

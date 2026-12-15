@@ -13,6 +13,7 @@ export interface DictationCompletePayload {
 interface DictationBarProps {
   open: boolean;
   settings: AISettings;
+  pageTitle?: string;
   onClose: () => void;
   onStreamStart: () => void;
   onStreamText: (fullText: string) => void;
@@ -92,6 +93,7 @@ function encodeWavBase64(samples16k: Int16Array): string {
 export const DictationBar: React.FC<DictationBarProps> = ({
   open,
   settings,
+  pageTitle,
   onClose,
   onStreamStart,
   onStreamText,
@@ -99,7 +101,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
   onStreamCancel,
   onOpenSettings,
 }) => {
-  const [status, setStatus] = useState<'idle' | 'recording' | 'finalizing' | 'summarizing' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'recording' | 'finalizing' | 'refining' | 'summarizing' | 'error'>('idle');
   const [isChunkBusy, setIsChunkBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [levels, setLevels] = useState<number[]>(Array(16).fill(4));
@@ -269,6 +271,8 @@ export const DictationBar: React.FC<DictationBarProps> = ({
         engine: settings.dictationEngine,
         cleanup: cleanupRef.current,
         previousText: transcriptRef.current,
+        mode: 'live',
+        contextTitle: pageTitle,
       });
 
       if (!cancelledRef.current && res.text) {
@@ -353,9 +357,16 @@ export const DictationBar: React.FC<DictationBarProps> = ({
       return;
     }
 
-    // Real-time streaming WAV mode (Gemini / OpenAI)
+    // Real-time streaming WAV mode (Gemini / OpenAI) with noise suppression & auto gain
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
       streamRef.current = stream;
 
       const ctx = new AudioContext();
@@ -419,13 +430,13 @@ export const DictationBar: React.FC<DictationBarProps> = ({
 
       setStatus('recording');
       timerRef.current = setInterval(() => setElapsed((s) => s + 1), 1000);
-      // VAD-aware chunking: flush 0.55s after speech pauses, or at 4.2s max continuous speech
+      // VAD-aware chunking: flush 0.75s after speech pauses, or at 4.5s max continuous speech
       flushIntervalRef.current = setInterval(() => {
         if (!chunkHasSpeechRef.current || inFlightRef.current) return;
         const now = Date.now();
         const silenceMs = now - lastSpeechAtRef.current;
         const speechDurMs = now - chunkStartAtRef.current;
-        if (silenceMs >= 550 || speechDurMs >= 4200) {
+        if (silenceMs >= 750 || speechDurMs >= 4500) {
           flushAudioChunk(false);
         }
       }, 150);
@@ -459,32 +470,65 @@ export const DictationBar: React.FC<DictationBarProps> = ({
 
     stopResources();
 
+    // Build full uninterrupted WAV once (used for both audio attachment & 2-Pass final refinement)
+    let fullWavBase64: string | null = null;
+    if (fullPcmRef.current.length > 0) {
+      const totalLen = fullPcmRef.current.reduce((acc, c) => acc + c.length, 0);
+      if (totalLen > 4000) {
+        const merged = new Int16Array(totalLen);
+        let off = 0;
+        for (const c of fullPcmRef.current) {
+          merged.set(c, off);
+          off += c.length;
+        }
+        fullWavBase64 = encodeWavBase64(merged);
+      }
+    }
+
     // 1. Save full audio recording to _assets/ if enabled
     let audioPath: string | undefined;
     let audioTitle: string | undefined;
-    if (attachAudio && fullPcmRef.current.length > 0) {
+    if (attachAudio && fullWavBase64) {
       try {
-        const totalLen = fullPcmRef.current.reduce((acc, c) => acc + c.length, 0);
-        if (totalLen > 4000) {
-          const merged = new Int16Array(totalLen);
-          let off = 0;
-          for (const c of fullPcmRef.current) {
-            merged.set(c, off);
-            off += c.length;
-          }
-          const b64 = encodeWavBase64(merged);
-          const timeLabel = new Date().toTimeString().slice(0, 5);
-          audioTitle = `음성 녹음 ${timeLabel}`;
-          const saved = await storage.saveAudioBase64(b64, 'wav', timeLabel.replace(':', ''));
-          audioPath = saved.relativePath;
-        }
+        const timeLabel = new Date().toTimeString().slice(0, 5);
+        audioTitle = `음성 녹음 ${timeLabel}`;
+        const saved = await storage.saveAudioBase64(fullWavBase64, 'wav', timeLabel.replace(':', ''));
+        audioPath = saved.relativePath;
       } catch (err) {
         console.error('Failed to save audio file:', err);
       }
     }
 
-    // 2. Auto-summarize transcript via AI if enabled
-    const finalTranscript = transcriptRef.current.trim();
+    // 2. 2-Pass Final Refinement: transcribe the entire uninterrupted audio once for maximum accuracy
+    let finalTranscript = transcriptRef.current.trim();
+    if (
+      fullWavBase64 &&
+      fullWavBase64.length < 18 * 1024 * 1024 && // safety cap (~7 min WAV)
+      (settings.dictationEngine !== 'browser' || storage.isElectron())
+    ) {
+      setStatus('refining');
+      try {
+        const refined = await storage.transcribeAudio({
+          base64Audio: fullWavBase64,
+          mimeType: 'audio/wav',
+          language: languageRef.current,
+          engine: settings.dictationEngine,
+          cleanup: cleanupRef.current,
+          mode: 'final',
+          contextTitle: pageTitle,
+        });
+        if (refined.text && refined.text.trim()) {
+          finalTranscript = refined.text.trim();
+          transcriptRef.current = finalTranscript;
+          setLiveTranscript(finalTranscript);
+          onStreamText(finalTranscript);
+        }
+      } catch (err) {
+        console.error('2-Pass final refinement failed, keeping live draft:', err);
+      }
+    }
+
+    // 3. Auto-summarize transcript via AI if enabled
     let summary: string | undefined;
     if (autoSummarize && finalTranscript.length >= 15) {
       setStatus('summarizing');
@@ -543,12 +587,12 @@ export const DictationBar: React.FC<DictationBarProps> = ({
               className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
                 status === 'recording'
                   ? 'bg-rose-500 text-white animate-pulse'
-                  : status === 'finalizing' || status === 'summarizing'
+                  : status === 'finalizing' || status === 'refining' || status === 'summarizing'
                   ? 'bg-blue-500 text-white'
                   : 'bg-[var(--bg-active)] text-[var(--text-muted)]'
               }`}
             >
-              {status === 'finalizing' || status === 'summarizing' ? (
+              {status === 'finalizing' || status === 'refining' || status === 'summarizing' ? (
                 <Loader2 size={17} className="animate-spin" />
               ) : (
                 <Mic size={17} />
@@ -561,7 +605,9 @@ export const DictationBar: React.FC<DictationBarProps> = ({
                   {status === 'recording'
                     ? '실시간 받아쓰기 중...'
                     : status === 'finalizing'
-                    ? '음성 파일 저장 및 마무리 중...'
+                    ? '음성 파일 저장 중...'
+                    : status === 'refining'
+                    ? '전체 오디오 정밀 재인식 중...'
                     : status === 'summarizing'
                     ? 'AI 핵심 요약 생성 중...'
                     : status === 'error'
