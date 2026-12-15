@@ -88,6 +88,8 @@ interface SidebarProps {
   onExportMarkdown: (page: PageDoc) => void;
   onChooseVault: () => void;
   onOpenVaultInFinder: () => void;
+  uiFontScale: number;
+  onChangeUiFontScale: (scale: number) => void;
   onSelectTheme: (theme: ThemeMode) => void;
 }
 
@@ -137,6 +139,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onExportMarkdown,
   onChooseVault,
   onOpenVaultInFinder,
+  uiFontScale,
+  onChangeUiFontScale,
   onSelectTheme,
 }) => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
@@ -1564,21 +1568,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
 
         <div className="flex items-center justify-between gap-1 pt-0.5">
+          <div
+            className="flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-primary)] overflow-hidden text-[11px]"
+            data-tip="화면 글자 크기 빠르게 조절"
+            data-tip-pos="top"
+          >
+            <button
+              type="button"
+              onClick={() => onChangeUiFontScale(Math.max(0.8, +(uiFontScale - 0.05).toFixed(2)))}
+              className="px-1.5 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] font-semibold"
+              title="글자 작게"
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeUiFontScale(1)}
+              className="px-1.5 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] tabular-nums border-x border-[var(--border-subtle)]"
+              title="100%로 초기화"
+            >
+              {Math.round(uiFontScale * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeUiFontScale(Math.min(1.4, +(uiFontScale + 0.05).toFixed(2)))}
+              className="px-1.5 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] font-semibold"
+              title="글자 크게"
+            >
+              A+
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={onChooseVault}
-            className="flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] truncate"
+            className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             title={vaultInfo.vaultPath}
+            data-tip="보관함 폴더 변경"
+            data-tip-pos="top"
           >
             <FolderSync size={13} className="shrink-0" />
-            <span className="truncate">보관함 변경</span>
           </button>
 
           <button
             type="button"
             onClick={() => setThemeOpen((v) => !v)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-w-[130px]"
+            className="flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-w-[100px]"
             title="테마 변경"
+            data-tip="색상 · 계절 · 날씨 테마 변경"
+            data-tip-pos="top"
+            data-tip-align="right"
           >
             <Palette size={13} className="shrink-0" />
             <span className="truncate">

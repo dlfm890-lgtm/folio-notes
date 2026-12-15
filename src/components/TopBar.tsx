@@ -137,6 +137,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onToggleSidebar}
           className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0"
           title={`사이드바 토글 (${fmtShortcut('Cmd+\\')})`}
+          data-tip={`사이드바 열기/닫기 (${fmtShortcut('Cmd+\\')})`}
         >
           <PanelLeft size={15} />
         </button>
@@ -148,6 +149,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onGoBack}
             className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
             title={`뒤로 가기 (${fmtShortcut('Cmd+[')})`}
+            data-tip={`이전 페이지 (${fmtShortcut('Cmd+[')})`}
           >
             <ArrowLeft size={14} />
           </button>
@@ -157,6 +159,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onGoForward}
             className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
             title={`앞으로 가기 (${fmtShortcut('Cmd+]')})`}
+            data-tip={`다음 페이지 (${fmtShortcut('Cmd+]')})`}
           >
             <ArrowRight size={14} />
           </button>
@@ -213,6 +216,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
             title={`음성 받아쓰기 (${fmtShortcut('Cmd+Shift+D')})`}
+            data-tip={`실시간 음성 받아쓰기 · AI 요약 (${fmtShortcut('Cmd+Shift+D')})`}
           >
             <Mic size={14} />
             <span className="hidden md:inline">받아쓰기</span>
@@ -227,6 +231,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
             title={`Gemini · Codex AI 어시스턴트 (${fmtShortcut('Cmd+J')})`}
+            data-tip={`AI 어시스턴트 열기 (${fmtShortcut('Cmd+J')})`}
           >
             <Sparkles size={14} />
             <span className="hidden md:inline">AI</span>
@@ -237,6 +242,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenSettings}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             title={`AI 및 받아쓰기 설정 (${fmtShortcut('Cmd+,')})`}
+            data-tip={`AI API 키 · 받아쓰기 설정 (${fmtShortcut('Cmd+,')})`}
           >
             <Settings size={14} />
           </button>
@@ -248,6 +254,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenFind}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             title={`문서 내 찾기/바꾸기 (${fmtShortcut('Cmd+F')})`}
+            data-tip={`문서 내 단어 찾기/바꾸기 (${fmtShortcut('Cmd+F')})`}
           >
             <Search size={14} />
           </button>
@@ -261,6 +268,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
             title={`좌우 2분할 보기 (${fmtShortcut('Cmd+Shift+\\')})`}
+            data-tip={`좌우 2분할로 두 문서 나란히 보기 (${fmtShortcut('Cmd+Shift+\\')})`}
           >
             <Columns2 size={14} />
           </button>
@@ -274,6 +282,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
             title={`집중 모드 (${fmtShortcut('Cmd+Shift+F')})`}
+            data-tip={`집중 모드: 사이드바·상단바 숨기기 (${fmtShortcut('Cmd+Shift+F')})`}
           >
             <Maximize2 size={14} />
           </button>
@@ -287,6 +296,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
             title="마인드맵 보기 (제목·목록 자동 시각화)"
+            data-tip="마인드맵 보기 · AI 자동 구조화"
           >
             <Network size={14} />
             <span className="hidden xl:inline">마인드맵</span>
@@ -297,6 +307,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenReaderMode}
             className="flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
             title="설교 · 발표 큰 글씨 낭독 모드"
+            data-tip="설교 · 발표 큰 글씨 낭독 모드"
           >
             <BookOpen size={14} />
             <span className="hidden xl:inline">낭독</span>
@@ -311,6 +322,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
             title="마크다운(.md) 원본 보기/편집"
+            data-tip="마크다운(.md) 원본 소스 보기"
           >
             <Code2 size={14} />
             <span className="hidden lg:inline">.md 원본</span>
@@ -327,6 +339,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
               title="페이지 스타일 · 목차"
+              data-tip="글꼴 · 화면 글자 크기 · 창 크기 설정"
+              data-tip-align="right"
             >
               <Type size={15} />
             </button>
@@ -373,30 +387,50 @@ export const TopBar: React.FC<TopBarProps> = ({
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
-                      <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                        글자 크기 ({Math.round(uiFontScale * 100)}%)
+                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                          화면 글자 크기
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onChangeUiFontScale(1)}
+                          className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline tabular-nums"
+                        >
+                          {Math.round(uiFontScale * 100)}% (초기화)
+                        </button>
                       </div>
-                      <div className="grid grid-cols-4 gap-1">
-                        {[
-                          { label: '작게', val: 0.9 },
-                          { label: '보통', val: 1 },
-                          { label: '크게', val: 1.12 },
-                          { label: '특대', val: 1.24 },
-                        ].map((opt) => (
-                          <button
-                            key={opt.label}
-                            type="button"
-                            onClick={() => onChangeUiFontScale(opt.val)}
-                            className={`py-1 rounded-md border text-[11.5px] transition-colors ${
-                              Math.abs(uiFontScale - opt.val) < 0.02
-                                ? 'border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold'
-                                : 'border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeUiFontScale(Math.max(0.8, +(uiFontScale - 0.05).toFixed(2)))
+                          }
+                          className="px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[12px] font-semibold"
+                        >
+                          A-
+                        </button>
+                        <input
+                          type="range"
+                          min={80}
+                          max={140}
+                          step={5}
+                          value={Math.round(uiFontScale * 100)}
+                          onChange={(e) => onChangeUiFontScale(Number(e.target.value) / 100)}
+                          className="flex-1 accent-blue-600 cursor-pointer"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeUiFontScale(Math.min(1.4, +(uiFontScale + 0.05).toFixed(2)))
+                          }
+                          className="px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[12px] font-semibold"
+                        >
+                          A+
+                        </button>
+                      </div>
+                      <div className="text-[10.5px] text-[var(--text-muted)]">
+                        팁: {fmtShortcut('Cmd+')} / {fmtShortcut('Cmd-')} 또는 {fmtShortcut('Cmd+')}마우스 휠로도 조절 가능
                       </div>
                     </div>
 
@@ -464,6 +498,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onToggleFavorite}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             title={page.isFavorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}
+            data-tip={page.isFavorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}
+            data-tip-align="right"
           >
             <Star
               size={15}
@@ -476,6 +512,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenHistory}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             title="버전 히스토리 (스냅샷 복원)"
+            data-tip="버전 히스토리 · 이전 스냅샷 복원"
+            data-tip-align="right"
           >
             <History size={15} />
           </button>
@@ -485,6 +523,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onExportPDF}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             title={`PDF로 내보내기 (${fmtShortcut('Cmd+P')})`}
+            data-tip={`PDF 문서로 저장 (${fmtShortcut('Cmd+P')})`}
+            data-tip-align="right"
           >
             <FileDown size={15} />
           </button>
@@ -494,6 +534,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onExportMarkdown}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             title="마크다운(.md)으로 내보내기"
+            data-tip="마크다운(.md) 파일로 내보내기"
+            data-tip-align="right"
           >
             <Download size={15} />
           </button>
@@ -503,6 +545,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenInFinder}
             className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             title={isWindowsPlatform() ? '탐색기에서 파일 보기' : 'Finder에서 파일 보기'}
+            data-tip={isWindowsPlatform() ? '탐색기에서 파일 위치 열기' : 'Finder에서 파일 위치 열기'}
+            data-tip-align="right"
           >
             <FolderOpen size={15} />
           </button>

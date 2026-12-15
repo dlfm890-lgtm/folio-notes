@@ -844,6 +844,20 @@ export const App: React.FC = () => {
     [pages, handleTrashPage, splitPageId, showToast]
   );
 
+  // Cmd/Ctrl + mouse wheel UI zoom (skip if handled by MindMap canvas)
+  useEffect(() => {
+    const onWheel = (e: WheelEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.metaKey || e.ctrlKey) {
+        e.preventDefault();
+        const delta = e.deltaY > 0 ? -0.05 : 0.05;
+        setUiFontScale((s) => Math.min(1.4, Math.max(0.8, +(s + delta).toFixed(2))));
+      }
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, []);
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -871,6 +885,15 @@ export const App: React.FC = () => {
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'w' && openTabIds.length > 1 && activePageId) {
         e.preventDefault();
         handleCloseTab(activePageId);
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        setUiFontScale((s) => Math.min(1.4, +(s + 0.05).toFixed(2)));
+      } else if ((e.metaKey || e.ctrlKey) && e.key === '-') {
+        e.preventDefault();
+        setUiFontScale((s) => Math.max(0.8, +(s - 0.05).toFixed(2)));
+      } else if ((e.metaKey || e.ctrlKey) && e.key === '0') {
+        e.preventDefault();
+        setUiFontScale(1);
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
         e.preventDefault();
         handleToggleTheme();
@@ -1263,6 +1286,8 @@ export const App: React.FC = () => {
           onExportMarkdown={handleExportMarkdown}
           onChooseVault={handleChooseVault}
           onOpenVaultInFinder={() => storage.openInFinder()}
+          uiFontScale={uiFontScale}
+          onChangeUiFontScale={setUiFontScale}
           onSelectTheme={handleSelectTheme}
         />
       )}
@@ -1440,7 +1465,9 @@ export const App: React.FC = () => {
           ) : mindMapOpen ? (
             <MindMapView
               page={activePage}
+              aiSettings={aiSettings}
               onExitMindMap={() => setMindMapOpen(false)}
+              onAppendOutlineToPage={handleAppendMarkdownToActive}
             />
           ) : showRawMarkdown ? (
             <MarkdownSourceView

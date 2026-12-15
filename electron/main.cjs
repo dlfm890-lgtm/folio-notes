@@ -3587,6 +3587,31 @@ function unescapeXmlEntities(str) {
     .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)));
 }
 
+function sanitizeCellText(str) {
+  return String(str || '')
+    .replace(/\|/g, '\\|')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildMarkdownTable(rows) {
+  if (!rows || rows.length === 0) return '';
+  const colCount = Math.max(...rows.map((r) => r.length), 1);
+  if (colCount < 2) {
+    return rows.map((r) => r.join(' ')).filter(Boolean).join('\n\n');
+  }
+  const normalized = rows.map((r) => {
+    const padded = [...r];
+    while (padded.length < colCount) padded.push('');
+    return padded.map(sanitizeCellText);
+  });
+  const header = `| ${normalized[0].join(' | ')} |`;
+  const sep = `| ${normalized[0].map(() => '---').join(' | ')} |`;
+  const body = normalized.slice(1).map((r) => `| ${r.join(' | ')} |`);
+  return [header, sep, ...body].join('\n');
+}
+
 async function extractHwpxMarkdown(filePath) {
   const JSZip = require('jszip');
   const buf = fs.readFileSync(filePath);
@@ -3595,20 +3620,48 @@ async function extractHwpxMarkdown(filePath) {
     .filter((name) => /^Contents\/section\d+\.xml$/i.test(name))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
-  const paragraphs = [];
+  const blocks = [];
   for (const secName of sectionNames) {
     const xml = await zip.files[secName].async('string');
-    const pMatches = xml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [];
+    // Extract tables first and replace with placeholders so table cells aren't duplicated as stray paragraphs
+    const tableMap = new Map();
+    let tableIdx = 0;
+    const xmlWithTableTokens = xml.replace(/<hp:tbl\b[\s\S]*?<\/hp:tbl>/g, (tblXml) => {
+      const trMatches = tblXml.match(/<hp:tr\b[\s\S]*?<\/hp:tr>/g) || [];
+      const rows = [];
+      for (const trXml of trMatches) {
+        const tcMatches = trXml.match(/<hp:tc\b[\s\S]*?<\/hp:tc>/g) || [];
+        const rowCells = tcMatches.map((tcXml) => {
+          const tMatches = tcXml.match(/<hp:t[^>]*>([\s\S]*?)<\/hp:t>/g) || [];
+          return tMatches
+            .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
+            .join(' ')
+            .trim();
+        });
+        if (rowCells.some(Boolean)) rows.push(rowCells);
+      }
+      const token = `@@FOLIO_HWPX_TABLE_${tableIdx++}@@`;
+      tableMap.set(token, buildMarkdownTable(rows));
+      return `<hp:p><hp:t>${token}</hp:t></hp:p>`;
+    });
+
+    const pMatches = xmlWithTableTokens.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [];
     for (const pXml of pMatches) {
       const tMatches = pXml.match(/<hp:t[^>]*>([\s\S]*?)<\/hp:t>/g) || [];
       const line = tMatches
         .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
         .join('')
         .trim();
-      if (line) paragraphs.push(line);
+      if (!line) continue;
+      if (tableMap.has(line)) {
+        const mdTbl = tableMap.get(line);
+        if (mdTbl) blocks.push(mdTbl);
+        continue;
+      }
+      blocks.push(line);
     }
   }
-  return paragraphs.join('\n\n');
+  return blocks.join('\n\n');
 }
 
 async function extractDocxMarkdown(filePath) {
@@ -3618,28 +3671,78 @@ async function extractDocxMarkdown(filePath) {
   const docEntry = zip.files['word/document.xml'];
   if (!docEntry) return '';
   const xml = await docEntry.async('string');
-  const pMatches = xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
-  const paragraphs = [];
-  for (const pXml of pMatches) {
-    const tMatches = pXml.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
-    const text = tMatches
-      .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
-      .join('')
-      .trim();
-    if (!text) continue;
-    const styleMatch = pXml.match(/<w:pStyle\s+w:val="([^"]+)"/i);
-    const styleVal = (styleMatch?.[1] || '').toLowerCase();
-    if (styleVal.includes('heading1') || styleVal === '1' || styleVal === 'title') {
-      paragraphs.push(`# ${text}`);
-    } else if (styleVal.includes('heading2') || styleVal === '2') {
-      paragraphs.push(`## ${text}`);
-    } else if (styleVal.includes('heading3') || styleVal === '3') {
-      paragraphs.push(`### ${text}`);
-    } else {
-      paragraphs.push(text);
+
+  const parseDocxXmlToBlocks = (xmlStr) => {
+    const tableMap = new Map();
+    let tableIdx = 0;
+    const withTokens = xmlStr.replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/g, (tblXml) => {
+      const trMatches = tblXml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
+      const rows = [];
+      for (const trXml of trMatches) {
+        const tcMatches = trXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || [];
+        const rowCells = tcMatches.map((tcXml) => {
+          const tMatches = tcXml.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+          return tMatches
+            .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
+            .join('')
+            .trim();
+        });
+        if (rowCells.some(Boolean)) rows.push(rowCells);
+      }
+      const token = `@@FOLIO_DOCX_TABLE_${tableIdx++}@@`;
+      tableMap.set(token, buildMarkdownTable(rows));
+      return `<w:p><w:t>${token}</w:t></w:p>`;
+    });
+
+    const out = [];
+    const pMatches = withTokens.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
+    for (const pXml of pMatches) {
+      const tMatches = pXml.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+      const text = tMatches
+        .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
+        .join('')
+        .trim();
+      if (!text) continue;
+      if (tableMap.has(text)) {
+        const mdTbl = tableMap.get(text);
+        if (mdTbl) out.push(mdTbl);
+        continue;
+      }
+      const styleMatch = pXml.match(/<w:pStyle\s+w:val="([^"]+)"/i);
+      const styleVal = (styleMatch?.[1] || '').toLowerCase();
+      const isList = /<w:numPr\b/.test(pXml);
+      if (styleVal.includes('heading1') || styleVal === '1' || styleVal === 'title') {
+        out.push(`# ${text}`);
+      } else if (styleVal.includes('heading2') || styleVal === '2') {
+        out.push(`## ${text}`);
+      } else if (styleVal.includes('heading3') || styleVal === '3') {
+        out.push(`### ${text}`);
+      } else if (isList) {
+        out.push(`- ${text}`);
+      } else {
+        out.push(text);
+      }
+    }
+    return out;
+  };
+
+  const blocks = parseDocxXmlToBlocks(xml);
+
+  // Also include footnotes if present (inspired by IeumOffice/GenOffice docx structure parser)
+  const footnotesEntry = zip.files['word/footnotes.xml'];
+  if (footnotesEntry) {
+    try {
+      const fnXml = await footnotesEntry.async('string');
+      const fnBlocks = parseDocxXmlToBlocks(fnXml).filter((l) => l.length > 1);
+      if (fnBlocks.length > 0) {
+        blocks.push('---', '## 각주 (Footnotes)', ...fnBlocks.map((l) => `- ${l}`));
+      }
+    } catch {
+      // ignore footnotes parse failure
     }
   }
-  return paragraphs.join('\n\n');
+
+  return blocks.join('\n\n');
 }
 
 async function extractPdfMarkdown(filePath) {
@@ -3647,12 +3750,52 @@ async function extractPdfMarkdown(filePath) {
   const buf = fs.readFileSync(filePath);
   const data = await pdfParse(buf);
   const raw = String(data.text || '').replace(/\r\n/g, '\n');
-  // Normalize excessive blank lines while preserving paragraph breaks
-  return raw
-    .split(/\n{2,}/)
-    .map((p) => p.replace(/\n/g, ' ').replace(/\s{2,}/g, ' ').trim())
-    .filter(Boolean)
-    .join('\n\n');
+  const lines = raw.split('\n');
+  const blocks = [];
+  let currentPara = '';
+
+  const flushPara = () => {
+    const clean = currentPara.replace(/\s{2,}/g, ' ').trim();
+    if (clean) blocks.push(clean);
+    currentPara = '';
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    // Skip standalone page numbers
+    if (/^-?\s*\d{1,4}\s*-?$/.test(line)) {
+      flushPara();
+      continue;
+    }
+    if (!line) {
+      flushPara();
+      continue;
+    }
+    // Detect bullet points or numbered section headings
+    if (/^[•▪▸◦‣]\s*/.test(line)) {
+      flushPara();
+      blocks.push(`- ${line.replace(/^[•▪▸◦‣]\s*/, '').trim()}`);
+      continue;
+    }
+    if (/^(제\s*\d+\s*[장절편]|[IVX]+\.\s+|\d+\.\s+[가-힣A-Za-z]|Abstract|Introduction|Conclusion|References|서론|본론|결론|참고문헌)/i.test(line) && line.length < 70) {
+      flushPara();
+      blocks.push(`## ${line}`);
+      continue;
+    }
+    // Join soft line-breaks inside a paragraph cleanly
+    if (!currentPara) {
+      currentPara = line;
+    } else if (/[.!?다요음됨함:]$/.test(currentPara) && line.length > 25) {
+      flushPara();
+      currentPara = line;
+    } else if (currentPara.endsWith('-')) {
+      currentPara = currentPara.slice(0, -1) + line;
+    } else {
+      currentPara = `${currentPara} ${line}`;
+    }
+  }
+  flushPara();
+  return blocks.join('\n\n');
 }
 
 ipcMain.handle('vault:importDocuments', async () => {
