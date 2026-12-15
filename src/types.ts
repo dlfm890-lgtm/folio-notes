@@ -199,6 +199,7 @@ export interface HistorySnapshot {
 
 export interface FolioBridge {
   isElectron: boolean;
+  platform?: string;
   getVaultInfo: () => Promise<VaultInfo>;
   chooseVaultFolder: () => Promise<{ vaultPath: string; vaultName: string; pages: PageDoc[] } | null>;
   openInFinder: (filePath?: string) => Promise<boolean>;

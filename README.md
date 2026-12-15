@@ -5,9 +5,9 @@
 
 ---
 
-## 설치 및 실행 방법 (macOS Apple Silicon)
+## 설치 및 실행 방법 (macOS · Windows)
 
-### 1) 단독 설치 파일(`.dmg`)로 설치하기 (추천)
+### 1) macOS (Apple Silicon) 설치하기
 1. **[Releases 페이지](https://github.com/dlfm890-lgtm/folio-notes/releases/latest)**에서 최신 **`Folio-1.1.0-arm64.dmg`** 파일을 다운로드합니다.
 2. 다운로드한 `.dmg` 파일을 더블 클릭해 연 뒤, **`Folio.app`** 을 **`Applications` (응용 프로그램)** 폴더로 드래그합니다.
 3. Spotlight(`Cmd + Space`)에서 **`Folio`** 를 검색하거나 응용 프로그램 폴더에서 실행합니다.
@@ -20,7 +20,13 @@
 >   xattr -cr /Applications/Folio.app && open -a Folio
 >   ```
 
-### 2) 소스 코드에서 직접 실행하기 (개발자용)
+### 2) Windows (64비트) 설치 및 실행하기
+1. **[Releases 페이지](https://github.com/dlfm890-lgtm/folio-notes/releases/latest)**에서 **`Folio-1.1.0-win-x64.zip`** 파일을 다운로드합니다.
+2. 원하는 폴더에 압축을 푼 뒤 **`Folio.exe`** 를 더블 클릭해 바로 실행합니다. (별도 설치 과정 없는 포터블 단독 실행 버전)
+3. 처음 실행 시 **Windows Defender SmartScreen("Windows의 PC 보호")** 창이 뜨면 **`추가 정보`** → **`실행`** 을 누르면 바로 열립니다.
+   *(Windows에서는 `Cmd` 대신 `Ctrl`, `Option` 대신 `Alt` 단축키를 사용하며, Google Drive 마운트 드라이브(`G:\내 드라이브`)와 iCloud Drive(`%USERPROFILE%\iCloudDrive`)도 자동 감지됩니다.)*
+
+### 3) 소스 코드에서 직접 실행하기 (개발자용)
 ```bash
 git clone https://github.com/dlfm890-lgtm/folio-notes.git
 cd folio-notes

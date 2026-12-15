@@ -76,7 +76,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header
       className={`app-drag h-11 shrink-0 flex items-center justify-between px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 backdrop-blur-sm select-none ${
-        sidebarOpen ? '' : 'pl-[78px]'
+        sidebarOpen || window.folio?.platform === 'win32' ? '' : 'pl-[78px]'
       }`}
     >
       {/* Left: Sidebar toggle + Breadcrumbs */}

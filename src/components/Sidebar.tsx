@@ -417,8 +417,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       style={{ width }}
       className="relative h-full shrink-0 flex flex-col bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] select-none"
     >
-      {/* macOS Traffic Lights Drag Header */}
-      <div className="app-drag h-11 flex items-center justify-between pl-[78px] pr-2.5 shrink-0">
+      {/* Window Drag Header (macOS leaves 78px for traffic lights; Windows uses native bar) */}
+      <div
+        className={`app-drag h-11 flex items-center justify-between pr-2.5 shrink-0 ${
+          window.folio?.platform === 'win32' ? 'pl-3' : 'pl-[78px]'
+        }`}
+      >
         <button
           type="button"
           onClick={onChooseVault}

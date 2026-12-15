@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('folio', {
   isElectron: true,
+  platform: process.platform,
   getVaultInfo: () => ipcRenderer.invoke('vault:getInfo'),
   chooseVaultFolder: () => ipcRenderer.invoke('vault:chooseFolder'),
   openInFinder: (filePath) => ipcRenderer.invoke('vault:openInFinder', filePath),

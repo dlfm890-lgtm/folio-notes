@@ -53,38 +53,58 @@ let config = {
 
 function getExtendedPath() {
   const home = os.homedir();
-  const extra = [
-    path.join(home, '.local', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    path.join(home, '.npm-global', 'bin'),
-  ];
-  // Include latest nvm node bin if present
-  try {
-    const nvmDir = path.join(home, '.nvm', 'versions', 'node');
-    if (fs.existsSync(nvmDir)) {
-      const versions = fs.readdirSync(nvmDir).sort();
-      if (versions.length > 0) {
-        extra.push(path.join(nvmDir, versions[versions.length - 1], 'bin'));
-      }
-    }
-  } catch {
-    // ignore
-  }
-  const current = process.env.PATH || '';
-  return [...new Set([...extra, ...current.split(':').filter(Boolean)])].join(':');
-}
+  const sep = path.delimiter;
+  const extra =
+    process.platform === 'win32'
+      ? [
+          path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'npm'),
+          path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Programs', 'Git', 'cmd'),
+          'C:\\Program Files\\Git\\cmd',
+          'C:\\Program Files\\nodejs',
+          path.join(home, '.local', 'bin'),
+        ]
+      : [
+          path.join(home, '.local', 'bin'),
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+          path.join(home, '.npm-global', 'bin'),
+        ];
 
-function findBinary(name) {
-  const dirs = getExtendedPath().split(':');
-  for (const dir of dirs) {
-    const candidate = path.join(dir, name);
+  // Include latest nvm node bin on macOS/Linux if present
+  if (process.platform !== 'win32') {
     try {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        return candidate;
+      const nvmDir = path.join(home, '.nvm', 'versions', 'node');
+      if (fs.existsSync(nvmDir)) {
+        const versions = fs.readdirSync(nvmDir).sort();
+        if (versions.length > 0) {
+          extra.push(path.join(nvmDir, versions[versions.length - 1], 'bin'));
+        }
       }
     } catch {
       // ignore
+    }
+  }
+  const current = process.env.PATH || '';
+  return [...new Set([...extra, ...current.split(sep).filter(Boolean)])].join(sep);
+}
+
+function findBinary(name) {
+  const dirs = getExtendedPath().split(path.delimiter);
+  const candidates =
+    process.platform === 'win32'
+      ? [`${name}.exe`, `${name}.cmd`, `${name}.bat`, name]
+      : [name];
+
+  for (const dir of dirs) {
+    for (const file of candidates) {
+      const candidate = path.join(dir, file);
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {
+        // ignore
+      }
     }
   }
   return null;
@@ -160,49 +180,79 @@ function ensureVaultStructure(vaultPath) {
 function detectCloudDrives() {
   const home = os.homedir();
   const googleDrives = [];
-  const cloudStorageDir = path.join(home, 'Library', 'CloudStorage');
 
-  if (fs.existsSync(cloudStorageDir)) {
-    try {
-      const entries = fs.readdirSync(cloudStorageDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        if (!entry.name.startsWith('GoogleDrive-')) continue;
-        // Skip old archived/conflict copies containing parentheses
-        if (entry.name.includes('(')) continue;
-
-        const baseDir = path.join(cloudStorageDir, entry.name);
-        const account = entry.name.replace(/^GoogleDrive-/, '');
-        // Find "My Drive" or Korean "내 드라이브" (normalized NFC/NFD)
-        let myDrivePath = null;
-        try {
-          const subs = fs.readdirSync(baseDir, { withFileTypes: true });
-          for (const sub of subs) {
-            if (!sub.isDirectory() || sub.name.startsWith('.')) continue;
-            const nfc = sub.name.normalize('NFC');
-            if (nfc === 'My Drive' || nfc === '내 드라이브') {
-              myDrivePath = path.join(baseDir, sub.name);
-              break;
-            }
-          }
-        } catch {
-          // ignore unreadable dir
-        }
-
-        if (myDrivePath) {
+  if (process.platform === 'win32') {
+    // Windows Google Drive for Desktop mounts as a drive letter (G:\My Drive, G:\내 드라이브, etc.)
+    const letters = 'DEFGHIJKLMNOPQRSTUVWXYZ';
+    for (const drive of letters) {
+      const root = `${drive}:\\`;
+      if (!fs.existsSync(root)) continue;
+      for (const subName of ['내 드라이브', 'My Drive']) {
+        const myDrivePath = path.join(root, subName);
+        if (fs.existsSync(myDrivePath)) {
           googleDrives.push({
-            account,
+            account: `Google Drive (${drive}:)`,
             rootPath: myDrivePath,
             vaultTargetPath: path.join(myDrivePath, 'FolioVault'),
           });
+          break;
         }
       }
-    } catch {
-      // ignore
+    }
+    const userGDrive = path.join(home, 'Google Drive');
+    if (googleDrives.length === 0 && fs.existsSync(userGDrive)) {
+      googleDrives.push({
+        account: 'Google Drive',
+        rootPath: userGDrive,
+        vaultTargetPath: path.join(userGDrive, 'FolioVault'),
+      });
+    }
+  } else {
+    const cloudStorageDir = path.join(home, 'Library', 'CloudStorage');
+    if (fs.existsSync(cloudStorageDir)) {
+      try {
+        const entries = fs.readdirSync(cloudStorageDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          if (!entry.name.startsWith('GoogleDrive-')) continue;
+          if (entry.name.includes('(')) continue;
+
+          const baseDir = path.join(cloudStorageDir, entry.name);
+          const account = entry.name.replace(/^GoogleDrive-/, '');
+          let myDrivePath = null;
+          try {
+            const subs = fs.readdirSync(baseDir, { withFileTypes: true });
+            for (const sub of subs) {
+              if (!sub.isDirectory() || sub.name.startsWith('.')) continue;
+              const nfc = sub.name.normalize('NFC');
+              if (nfc === 'My Drive' || nfc === '내 드라이브') {
+                myDrivePath = path.join(baseDir, sub.name);
+                break;
+              }
+            }
+          } catch {
+            // ignore unreadable dir
+          }
+
+          if (myDrivePath) {
+            googleDrives.push({
+              account,
+              rootPath: myDrivePath,
+              vaultTargetPath: path.join(myDrivePath, 'FolioVault'),
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
     }
   }
 
-  const icloudRoot = path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
+  const icloudRoot =
+    process.platform === 'win32'
+      ? path.join(home, 'iCloudDrive')
+      : path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
+
   const icloud = fs.existsSync(icloudRoot)
     ? {
         rootPath: icloudRoot,
@@ -214,8 +264,19 @@ function detectCloudDrives() {
 
   // Identify current provider
   let activeProvider = 'local';
-  if (config.vaultPath.includes('GoogleDrive-')) activeProvider = 'google';
-  else if (config.vaultPath.includes('com~apple~CloudDocs')) activeProvider = 'icloud';
+  const normVault = (config.vaultPath || '').toLowerCase();
+  if (
+    normVault.includes('googledrive-') ||
+    normVault.includes('google drive') ||
+    googleDrives.some((g) => config.vaultPath.startsWith(g.rootPath))
+  ) {
+    activeProvider = 'google';
+  } else if (
+    normVault.includes('com~apple~clouddocs') ||
+    normVault.includes('iclouddrive')
+  ) {
+    activeProvider = 'icloud';
+  }
 
   return {
     activeProvider,
@@ -258,11 +319,11 @@ function copyDirectoryMerge(srcDir, destDir) {
 
 function runGit(args, cwd) {
   return new Promise((resolve, reject) => {
-    const gitBin = findBinary('git') || '/usr/bin/git';
+    const gitBin = findBinary('git') || (process.platform === 'win32' ? 'git' : '/usr/bin/git');
     execFile(
       gitBin,
       args,
-      { cwd, env: { ...process.env, PATH: getExtendedPath() }, timeout: 60000 },
+      { cwd, env: { ...process.env, PATH: getExtendedPath() }, timeout: 60000, windowsHide: true },
       (err, stdout, stderr) => {
         if (err) {
           return reject(new Error((stderr || stdout || err.message).trim()));
@@ -926,6 +987,8 @@ function runCodexCLI({ prompt, context, pageTitle, model }) {
     const child = spawn(codexBin, args, {
       env: { ...process.env, PATH: getExtendedPath() },
       stdio: ['pipe', 'pipe', 'pipe'],
+      shell: process.platform === 'win32',
+      windowsHide: true,
     });
 
     let stdout = '';
@@ -1051,6 +1114,8 @@ function runClaudeCLI({ prompt, context, pageTitle, model }) {
       cwd: config.vaultPath || process.cwd(),
       env: { ...process.env, PATH: getExtendedPath() },
       stdio: ['pipe', 'pipe', 'pipe'],
+      shell: process.platform === 'win32',
+      windowsHide: true,
     });
 
     let stdout = '';
@@ -1246,14 +1311,19 @@ function createWindow() {
     DARK_THEME_IDS.has(config.theme) ||
     (config.theme === 'system' && nativeTheme.shouldUseDarkColors);
 
+  const isMac = process.platform === 'darwin';
+  const winIconPath = path.join(__dirname, '../build/icon.png');
+
   mainWindow = new BrowserWindow({
     width: 1380,
     height: 860,
     minWidth: 880,
     minHeight: 560,
     title: 'Folio',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 15 },
+    icon: !isMac && fs.existsSync(winIconPath) ? winIconPath : undefined,
+    autoHideMenuBar: !isMac,
+    titleBarStyle: isMac ? 'hiddenInset' : 'default',
+    ...(isMac ? { trafficLightPosition: { x: 16, y: 15 } } : {}),
     backgroundColor: isDark ? '#191919' : '#ffffff',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
