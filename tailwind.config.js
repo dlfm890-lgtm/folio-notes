@@ -23,7 +23,7 @@ export default {
         ],
       },
       colors: {
-        notion: {
+        folio: {
           bg: 'var(--bg-primary)',
           sidebar: 'var(--bg-sidebar)',
           hover: 'var(--bg-hover)',

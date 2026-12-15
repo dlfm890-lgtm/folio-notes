@@ -92,7 +92,8 @@ npm start
 
 ---
 
-## 라이선스 및 안내
+## 라이선스, 상표 및 프라이버시 안내
 
-- 본 프로젝트는 [MIT License](./LICENSE)로 배포되는 독립적인 개인 오픈소스 소프트웨어입니다.
-- 특정 상용 노트 서비스와 제휴되거나 공식 승인된 제품이 아닙니다.
+- **라이선스**: 본 프로젝트는 [MIT License](./LICENSE)로 배포되는 독립적인 개인 오픈소스 소프트웨어입니다. 배포 바이너리(`.dmg`)에는 Electron 및 Chromium의 오픈소스 라이선스 고지(`LICENSES.chromium.html`, `LICENSE`)가 함께 포함되어 있습니다.
+- **상표 귀속**: 본 문서 및 앱에 언급된 모든 타사 제품명과 상표(Google Gemini, Google Drive, Apple macOS, iCloud Drive, OpenAI Codex, Anthropic Claude, GitHub 등)는 각 소유권자의 자산이며, Folio는 해당 기업들과 제휴하거나 공식 승인된 제품이 아닙니다.
+- **프라이버시 및 데이터 처리**: Folio는 별도의 개발자 서버를 운영하지 않습니다. 모든 노트와 파일은 사용자의 로컬 기기(또는 사용자가 직접 연결한 클라우드 드라이브)에만 저장되며, AI 어시스턴트 및 음성 받아쓰기 기능 사용 시에만 사용자가 직접 입력한 API 키 또는 로컬 CLI를 통해 해당 AI 제공사로 데이터가 전송됩니다.
