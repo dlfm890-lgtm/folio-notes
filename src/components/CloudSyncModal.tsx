@@ -21,8 +21,9 @@ interface CloudSyncModalProps {
     vaultName: string;
     cloudStatus: CloudStatus;
     pages: PageDoc[];
+    folders?: string[];
   }) => void;
-  onGitSynced: (pages: PageDoc[], message: string) => void;
+  onGitSynced: (pages: PageDoc[], message: string, folders?: string[]) => void;
   onChooseCustomFolder: () => void;
 }
 
@@ -70,7 +71,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     setMessage(null);
     try {
       const res = await storage.syncGit(gitRemote);
-      onGitSynced(res.pages, res.message);
+      onGitSynced(res.pages, res.message, res.folders);
       const updated = await storage.getCloudStatus();
       setStatus(updated);
       setMessage({ kind: 'ok', text: res.message });

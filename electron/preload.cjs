@@ -34,6 +34,11 @@ contextBridge.exposeInMainWorld('folio', {
   listHistory: (pageId) => ipcRenderer.invoke('history:list', pageId),
   saveHistoryNow: (page) => ipcRenderer.invoke('history:saveNow', page),
   exportPDF: (payload) => ipcRenderer.invoke('vault:exportPDF', payload),
+  // Updates & External Agent / Calendar Bridge
+  checkForUpdates: () => ipcRenderer.invoke('app:checkUpdate'),
+  getAgentBridgeStatus: () => ipcRenderer.invoke('bridge:getStatus'),
+  setAgentBridgeEnabled: (enabled) => ipcRenderer.invoke('bridge:setEnabled', enabled),
+  exportScheduleICS: () => ipcRenderer.invoke('schedule:exportICS'),
   onVaultChanged: (callback) => {
     const listener = () => callback();
     ipcRenderer.on('vault:changed', listener);

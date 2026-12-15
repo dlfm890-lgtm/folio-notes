@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FilePlus2, Database } from 'lucide-react';
-import { AISettings, CloudStatus, ItemProps, PageDoc, ThemeMode, VaultInfo } from './types';
+import { FilePlus2, Database, ArrowUpCircle, ExternalLink, X } from 'lucide-react';
+import { AISettings, CloudStatus, ItemProps, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from './types';
 import { DEFAULT_STATUSES, PAGE_TEMPLATES, THEME_PRESETS } from './constants/presets';
 import { blocksToMarkdown, markdownToBlocks } from './utils/markdown';
 import { storage } from './utils/storage';
@@ -18,6 +18,14 @@ import { CloudSyncModal } from './components/CloudSyncModal';
 import { HistoryModal } from './components/HistoryModal';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
 import { GuideModal } from './components/GuideModal';
+import { AgentBridgeModal } from './components/AgentBridgeModal';
+
+function getLocalDateString(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export const App: React.FC = () => {
   const [pages, setPages] = useState<PageDoc[]>([]);
@@ -44,6 +52,10 @@ export const App: React.FC = () => {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [agentBridgeOpen, setAgentBridgeOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
   const [aiSettings, setAiSettings] = useState<AISettings>({
     geminiApiKey: '',
@@ -105,6 +117,49 @@ export const App: React.FC = () => {
       }
     })();
   }, []);
+
+  // Silent startup check for newer GitHub releases
+  useEffect(() => {
+    if (!storage.isElectron()) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      storage
+        .checkForUpdates()
+        .then((res) => {
+          if (active && res && !res.error) {
+            setUpdateInfo(res);
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, []);
+
+  const handleCheckUpdate = useCallback(async () => {
+    if (checkingUpdate) return;
+    if (updateInfo?.hasUpdate) {
+      storage.openExternal(updateInfo.releaseUrl);
+      return;
+    }
+    setCheckingUpdate(true);
+    try {
+      const res = await storage.checkForUpdates();
+      setUpdateInfo(res);
+      if (res.error) {
+        showToast(`업데이트 확인 실패: ${res.error}`);
+      } else if (res.hasUpdate) {
+        setUpdateBannerDismissed(false);
+        showToast(`새 버전 v${res.latestVersion}이 GitHub에 출시되었습니다!`);
+      } else {
+        showToast(`현재 최신 버전(v${res.currentVersion})을 사용 중입니다.`);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [checkingUpdate, updateInfo, showToast]);
 
   // Watch external .md file changes in the Vault folder
   useEffect(() => {
@@ -428,10 +483,50 @@ export const App: React.FC = () => {
       vaultName: res.vaultName,
     }));
     setPages(res.pages);
+    if (res.folders) {
+      setFolders(res.folders);
+    } else {
+      storage.listFolders().then(setFolders).catch(() => {});
+    }
     const first = res.pages.find((p) => !p.isTrashed);
     setActivePageId(first?.id || null);
     showToast(`보관함 변경됨: ${res.vaultName}`);
   }, [showToast]);
+
+  const handleOpenDailyNote = useCallback(async () => {
+    const todayStr = getLocalDateString();
+    const dailyTitle = `${todayStr} 오늘의 노트`;
+    const existing = pages.find(
+      (p) => !p.isTrashed && (p.title === dailyTitle || p.title === todayStr)
+    );
+    if (existing) {
+      setActivePageId(existing.id);
+      setShowRawMarkdown(false);
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const dailyTpl = PAGE_TEMPLATES.find((t) => t.id === 'daily');
+    const newPage: PageDoc = {
+      id: `pg_daily_${todayStr}`,
+      title: dailyTitle,
+      icon: '☀️',
+      cover: null,
+      parentId: null,
+      order: 0,
+      isFavorite: false,
+      isTrashed: false,
+      trashedAt: null,
+      type: 'page',
+      content: dailyTpl?.content || '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const saved = await storage.savePage(newPage);
+    setPages((prev) => [saved, ...prev]);
+    setActivePageId(saved.id);
+    setShowRawMarkdown(false);
+    showToast(`${todayStr} 데일리 노트를 열었습니다.`);
+  }, [pages, showToast]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -472,7 +567,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleTheme, handleCreatePage, pages, activePageId, showToast]);
+  }, [handleToggleTheme, handleCreatePage, handleOpenDailyNote, pages, activePageId, showToast]);
 
   // Sidebar drag resize
   const handleResizeStart = (e: React.MouseEvent) => {
@@ -526,7 +621,7 @@ export const App: React.FC = () => {
   const handleQuickCaptureSubmit = useCallback(
     async (memoText: string) => {
       const now = new Date();
-      const todayStr = now.toISOString().slice(0, 10);
+      const todayStr = getLocalDateString(now);
       const timeStr = now.toTimeString().slice(0, 5);
       const dailyTitle = `${todayStr} 오늘의 노트`;
       const entry = `- **${timeStr}** ${memoText}`;
@@ -570,41 +665,6 @@ export const App: React.FC = () => {
     },
     [pages, updatePageById, showToast]
   );
-
-  const handleOpenDailyNote = useCallback(async () => {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const dailyTitle = `${todayStr} 오늘의 노트`;
-    const existing = pages.find(
-      (p) => !p.isTrashed && (p.title === dailyTitle || p.title === todayStr)
-    );
-    if (existing) {
-      setActivePageId(existing.id);
-      setShowRawMarkdown(false);
-      return;
-    }
-    const nowIso = new Date().toISOString();
-    const dailyTpl = PAGE_TEMPLATES.find((t) => t.id === 'daily');
-    const newPage: PageDoc = {
-      id: `pg_daily_${todayStr}`,
-      title: dailyTitle,
-      icon: '☀️',
-      cover: null,
-      parentId: null,
-      order: 0,
-      isFavorite: false,
-      isTrashed: false,
-      trashedAt: null,
-      type: 'page',
-      content: dailyTpl?.content || '',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    const saved = await storage.savePage(newPage);
-    setPages((prev) => [saved, ...prev]);
-    setActivePageId(saved.id);
-    setShowRawMarkdown(false);
-    showToast(`${todayStr} 데일리 노트를 열었습니다.`);
-  }, [pages, showToast]);
 
   const handleOpenWikiLink = useCallback(
     async (targetTitle: string) => {
@@ -813,6 +873,10 @@ export const App: React.FC = () => {
           onOpenQuickCapture={() => setQuickCaptureOpen(true)}
           onOpenCloudSync={() => setCloudOpen(true)}
           onOpenGuide={() => setGuideOpen(true)}
+          onOpenAgentBridge={() => setAgentBridgeOpen(true)}
+          updateInfo={updateInfo}
+          checkingUpdate={checkingUpdate}
+          onCheckUpdate={handleCheckUpdate}
           onCreateFolder={handleCreateFolder}
           onRenameFolder={handleRenameFolder}
           onDeleteFolder={handleDeleteFolder}
@@ -846,6 +910,34 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        {updateInfo?.hasUpdate && !updateBannerDismissed && (
+          <div className="flex items-center justify-between gap-3 px-4 py-2 bg-emerald-600 text-white text-[12.5px] shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <ArrowUpCircle size={15} className="shrink-0" />
+              <span className="truncate">
+                <strong>Folio v{updateInfo.latestVersion}</strong> 새 버전이 GitHub에 출시되었습니다! (현재 v{updateInfo.currentVersion})
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => storage.openExternal(updateInfo.releaseUrl)}
+                className="px-2.5 py-1 rounded-md bg-white text-emerald-700 hover:bg-emerald-50 font-semibold text-[12px] flex items-center gap-1"
+              >
+                GitHub에서 업데이트
+                <ExternalLink size={12} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setUpdateBannerDismissed(true)}
+                className="p-1 rounded hover:bg-white/15"
+                title="닫기"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
         <TopBar
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -1014,12 +1106,18 @@ export const App: React.FC = () => {
           }));
           setCloudStatus(res.cloudStatus);
           setPages(res.pages);
+          if (res.folders) {
+            setFolders(res.folders);
+          } else {
+            storage.listFolders().then(setFolders).catch(() => {});
+          }
           const first = res.pages.find((p) => !p.isTrashed);
           setActivePageId(first?.id || null);
           showToast('클라우드 동기화 보관함으로 전환되었습니다.');
         }}
-        onGitSynced={(reloadedPages, msg) => {
+        onGitSynced={(reloadedPages, msg, reloadedFolders) => {
           setPages(reloadedPages);
+          if (reloadedFolders) setFolders(reloadedFolders);
           showToast(msg);
         }}
         onChooseCustomFolder={handleChooseVault}
@@ -1050,6 +1148,14 @@ export const App: React.FC = () => {
         onClose={() => setGuideOpen(false)}
         onOpenAISettings={() => setSettingsOpen(true)}
         onOpenCloudSync={() => setCloudOpen(true)}
+      />
+
+      {/* External AI Agent & Calendar (.ics) Bridge Modal */}
+      <AgentBridgeModal
+        open={agentBridgeOpen}
+        pages={pages}
+        onClose={() => setAgentBridgeOpen(false)}
+        onToast={showToast}
       />
 
       {/* Cmd+K Command Palette */}

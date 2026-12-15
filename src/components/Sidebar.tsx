@@ -27,8 +27,10 @@ import {
   Folder,
   FolderPlus,
   BookOpen,
+  Bot,
+  ArrowUpCircle,
 } from 'lucide-react';
-import { CloudStatus, PageDoc, ThemeMode, VaultInfo } from '../types';
+import { CloudStatus, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from '../types';
 import { THEME_PRESETS } from '../constants/presets';
 
 interface SidebarProps {
@@ -46,6 +48,10 @@ interface SidebarProps {
   onOpenQuickCapture: () => void;
   onOpenCloudSync: () => void;
   onOpenGuide: () => void;
+  onOpenAgentBridge: () => void;
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdate: boolean;
+  onCheckUpdate: () => void;
   onCreateFolder: (relativePath: string) => void;
   onRenameFolder: (oldPath: string, newName: string) => void;
   onDeleteFolder: (relativePath: string) => void;
@@ -81,6 +87,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenQuickCapture,
   onOpenCloudSync,
   onOpenGuide,
+  onOpenAgentBridge,
+  updateInfo,
+  checkingUpdate,
+  onCheckUpdate,
   onCreateFolder,
   onRenameFolder,
   onDeleteFolder,
@@ -957,6 +967,48 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="flex items-center gap-2">
             <BookOpen size={14} className="text-blue-500" />
             사용 가이드 & API 연동
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenAgentBridge}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <Bot size={14} className="text-violet-500" />
+            에이전트 · 캘린더 연동
+          </span>
+          <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 font-medium">
+            MCP
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onCheckUpdate}
+          disabled={checkingUpdate}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[12.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <span className="flex items-center gap-2">
+            <ArrowUpCircle
+              size={14}
+              className={updateInfo?.hasUpdate ? 'text-emerald-500' : ''}
+            />
+            {checkingUpdate
+              ? '업데이트 확인 중...'
+              : updateInfo?.hasUpdate
+              ? `새 버전 v${updateInfo.latestVersion}`
+              : '업데이트 확인'}
+          </span>
+          <span
+            className={`text-[10.5px] px-1.5 py-0.5 rounded ${
+              updateInfo?.hasUpdate
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold'
+                : 'bg-[var(--bg-active)]'
+            }`}
+          >
+            {updateInfo?.hasUpdate ? 'NEW' : `v${vaultInfo.appVersion || '1.2.2'}`}
           </span>
         </button>
 

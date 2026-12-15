@@ -1,4 +1,5 @@
 import {
+  AgentBridgeStatus,
   AIRunPayload,
   AIRunResult,
   AISettings,
@@ -8,6 +9,7 @@ import {
   ThemeMode,
   TranscribePayload,
   TranscribeResult,
+  UpdateCheckResult,
   VaultInfo,
 } from '../types';
 
@@ -576,6 +578,51 @@ export const storage = {
       return window.folio.exportPDF({ title });
     }
     window.print();
+    return false;
+  },
+
+  async checkForUpdates(): Promise<UpdateCheckResult> {
+    if (window.folio?.checkForUpdates) {
+      return window.folio.checkForUpdates();
+    }
+    return {
+      currentVersion: '1.2.2',
+      latestVersion: '1.2.2',
+      hasUpdate: false,
+      releaseUrl: 'https://github.com/dlfm890-lgtm/folio-notes/releases',
+      releaseName: '',
+      releaseNotes: '',
+      publishedAt: null,
+      downloadUrl: 'https://github.com/dlfm890-lgtm/folio-notes/releases',
+    };
+  },
+
+  async getAgentBridgeStatus(): Promise<AgentBridgeStatus> {
+    if (window.folio?.getAgentBridgeStatus) {
+      return window.folio.getAgentBridgeStatus();
+    }
+    return {
+      enabled: false,
+      running: false,
+      port: 43120,
+      baseUrl: 'http://127.0.0.1:43120',
+      token: '',
+      mcpScriptPath: '',
+      vaultPath: '~/Documents/FolioVault',
+    };
+  },
+
+  async setAgentBridgeEnabled(enabled: boolean): Promise<AgentBridgeStatus> {
+    if (window.folio?.setAgentBridgeEnabled) {
+      return window.folio.setAgentBridgeEnabled(enabled);
+    }
+    throw new Error('로컬 에이전트 브릿지는 데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async exportScheduleICS(): Promise<string | false> {
+    if (window.folio?.exportScheduleICS) {
+      return window.folio.exportScheduleICS();
+    }
     return false;
   },
 };

@@ -114,6 +114,29 @@ export interface VaultInfo {
   vaultName: string;
   theme: ThemeMode;
   systemDark?: boolean;
+  appVersion?: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseName: string;
+  releaseNotes: string;
+  publishedAt: string | null;
+  downloadUrl: string;
+  error?: string;
+}
+
+export interface AgentBridgeStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  baseUrl: string;
+  token: string;
+  mcpScriptPath: string;
+  vaultPath: string;
 }
 
 export type AIProvider = 'gemini' | 'codex' | 'claude';
@@ -201,7 +224,7 @@ export interface FolioBridge {
   isElectron: boolean;
   platform?: string;
   getVaultInfo: () => Promise<VaultInfo>;
-  chooseVaultFolder: () => Promise<{ vaultPath: string; vaultName: string; pages: PageDoc[] } | null>;
+  chooseVaultFolder: () => Promise<{ vaultPath: string; vaultName: string; pages: PageDoc[]; folders?: string[] } | null>;
   openInFinder: (filePath?: string) => Promise<boolean>;
   listPages: () => Promise<PageDoc[]>;
   listFolders: () => Promise<string[]>;
@@ -240,13 +263,19 @@ export interface FolioBridge {
     vaultName: string;
     cloudStatus: CloudStatus;
     pages: PageDoc[];
+    folders?: string[];
   }>;
   syncGit: (payload: { remoteUrl?: string }) => Promise<{
     ok: boolean;
     message: string;
     lastGitSyncAt: string;
     pages: PageDoc[];
+    folders?: string[];
   }>;
+  checkForUpdates: () => Promise<UpdateCheckResult>;
+  getAgentBridgeStatus: () => Promise<AgentBridgeStatus>;
+  setAgentBridgeEnabled: (enabled: boolean) => Promise<AgentBridgeStatus>;
+  exportScheduleICS: () => Promise<string | false>;
   listHistory: (pageId: string) => Promise<HistorySnapshot[]>;
   saveHistoryNow: (page: PageDoc) => Promise<boolean>;
   exportPDF: (payload: { title: string }) => Promise<string | false>;

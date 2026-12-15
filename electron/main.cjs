@@ -14,6 +14,8 @@ const {
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const http = require('http');
+const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { pathToFileURL } = require('url');
 const matter = require('gray-matter');
@@ -49,7 +51,15 @@ let config = {
     gitRemote: '',
     lastGitSyncAt: null,
   },
+  bridge: {
+    enabled: false,
+    port: 43120,
+    token: '',
+  },
 };
+
+let bridgeServer = null;
+let bridgeRunningPort = 43120;
 
 function getExtendedPath() {
   const home = os.homedir();
@@ -114,6 +124,10 @@ function getConfigPath() {
   return path.join(app.getPath('userData'), 'folio-config.json');
 }
 
+function generateBridgeToken() {
+  return `folio_${crypto.randomBytes(18).toString('hex')}`;
+}
+
 function loadConfig() {
   const defaultVault = path.join(app.getPath('documents'), 'FolioVault');
   try {
@@ -131,6 +145,11 @@ function loadConfig() {
           gitRemote: parsed.cloud?.gitRemote || '',
           lastGitSyncAt: parsed.cloud?.lastGitSyncAt || null,
         },
+        bridge: {
+          enabled: Boolean(parsed.bridge?.enabled),
+          port: Number(parsed.bridge?.port) || 43120,
+          token: parsed.bridge?.token || generateBridgeToken(),
+        },
       };
     } else {
       config = {
@@ -138,6 +157,7 @@ function loadConfig() {
         theme: 'system',
         ai: { ...DEFAULT_AI_CONFIG },
         cloud: { gitRemote: '', lastGitSyncAt: null },
+        bridge: { enabled: false, port: 43120, token: generateBridgeToken() },
       };
     }
   } catch {
@@ -146,6 +166,7 @@ function loadConfig() {
       theme: 'system',
       ai: { ...DEFAULT_AI_CONFIG },
       cloud: { gitRemote: '', lastGitSyncAt: null },
+      bridge: { enabled: false, port: 43120, token: generateBridgeToken() },
     };
   }
   ensureVaultStructure(config.vaultPath);
@@ -413,7 +434,19 @@ function startVaultWatcher() {
 
   try {
     vaultWatcher = fs.watch(config.vaultPath, { recursive: true, persistent: false }, (_eventType, filename) => {
-      if (!filename || !filename.endsWith('.md')) return;
+      if (!filename) return;
+      const normName = String(filename).replace(/\\/g, '/');
+      if (
+        normName.startsWith('.history/') ||
+        normName.startsWith('.git/') ||
+        normName.startsWith('_assets/') ||
+        normName.endsWith('.DS_Store')
+      ) {
+        return;
+      }
+      // Watch both .md files and folder create/delete events (no extension)
+      const base = path.basename(normName);
+      if (base.includes('.') && !base.endsWith('.md')) return;
       // Ignore events caused by Folio's own disk writes within the last 1.2s
       if (Date.now() - lastSelfWriteAt < 1200) return;
 
@@ -456,7 +489,7 @@ function seedStarterVault(vaultPath) {
       },
       content: `# 나만의 로컬 마크다운 워크스페이스, Folio에 오신 것을 환영합니다
 
-> [!NOTE] 💡 모든 노트는 내 Mac의 실제 \`.md\` 파일로 저장됩니다. 상단 우측의 **Finder** 버튼을 누르면 저장된 마크다운 파일과 \`_assets\` 이미지 폴더를 바로 확인할 수 있습니다.
+> [!NOTE] 💡 모든 노트는 내 ${process.platform === 'win32' ? 'PC' : 'Mac'}의 실제 \`.md\` 파일로 저장됩니다. 상단 우측의 **${process.platform === 'win32' ? '탐색기' : 'Finder'}** 버튼을 누르면 저장된 마크다운 파일과 \`_assets\` 이미지 폴더를 바로 확인할 수 있습니다.
 
 ## 핵심 단축키 & 사용법
 
@@ -822,9 +855,10 @@ function savePageToDisk(page) {
   } else {
     const currentDir = path.dirname(existingPath);
     const currentBase = path.basename(existingPath, '.md');
-    const needsMove = currentDir !== targetDir;
+    const needsMove =
+      path.resolve(currentDir).normalize('NFC') !== path.resolve(targetDir).normalize('NFC');
     const baseWithoutCounter = currentBase.replace(/\s\(\d+\)$/, '');
-    const titleChanged = baseWithoutCounter !== safeBase;
+    const titleChanged = baseWithoutCounter.normalize('NFC') !== safeBase.normalize('NFC');
 
     if (needsMove || titleChanged) {
       targetPath = uniqueFilePath(targetDir, safeBase, existingPath);
@@ -1278,8 +1312,14 @@ async function transcribeWithOpenAI({ base64Audio, mimeType, language }) {
     throw new Error('OpenAI API 키가 설정되지 않았습니다. AI 설정(⚙️)에서 API 키를 입력하거나 받아쓰기 엔진을 변경해 주세요.');
   }
 
-  const cleanMime = (mimeType || 'audio/webm').split(';')[0].trim();
-  const ext = cleanMime.includes('mp4') ? 'm4a' : cleanMime.includes('ogg') ? 'ogg' : 'webm';
+  const cleanMime = (mimeType || 'audio/wav').split(';')[0].trim();
+  const ext = cleanMime.includes('wav')
+    ? 'wav'
+    : cleanMime.includes('mp4')
+    ? 'm4a'
+    : cleanMime.includes('ogg')
+    ? 'ogg'
+    : 'webm';
   const buffer = Buffer.from(base64Audio, 'base64');
   const blob = new Blob([buffer], { type: cleanMime });
 
@@ -1387,7 +1427,7 @@ app.whenReady().then(() => {
       const relPath = decodeURIComponent(url.pathname).replace(/^\/+/, '');
       const fullPath = path.resolve(config.vaultPath, relPath);
       const vaultRoot = path.resolve(config.vaultPath);
-      if (!fullPath.startsWith(vaultRoot)) {
+      if (fullPath !== vaultRoot && !fullPath.startsWith(vaultRoot + path.sep)) {
         return new Response('Forbidden', { status: 403 });
       }
       if (!fs.existsSync(fullPath)) {
@@ -1460,6 +1500,9 @@ app.whenReady().then(() => {
 
   createWindow();
   startVaultWatcher();
+  if (config.bridge?.enabled) {
+    startAgentBridgeServer();
+  }
 
   // Global Quick Capture shortcut (Option + Shift + N) anywhere on macOS
   try {
@@ -1486,6 +1529,7 @@ app.whenReady().then(() => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  stopAgentBridgeServer();
 });
 
 app.on('window-all-closed', () => {
@@ -1502,6 +1546,7 @@ ipcMain.handle('vault:getInfo', () => {
     vaultName: path.basename(config.vaultPath),
     theme: config.theme,
     systemDark: nativeTheme.shouldUseDarkColors,
+    appVersion: app.getVersion(),
   };
 });
 
@@ -1520,6 +1565,7 @@ ipcMain.handle('vault:chooseFolder', async () => {
     vaultPath: config.vaultPath,
     vaultName: path.basename(config.vaultPath),
     pages: listAllPages(),
+    folders: listAllFolders(),
   };
 });
 
@@ -1621,9 +1667,8 @@ ipcMain.handle('vault:deleteFolder', (_e, relativePath) => {
 });
 
 ipcMain.handle('vault:openFolderInExplorer', (_e, relativePath) => {
-  const clean = normalizeRelativeFolder(relativePath || '');
-  const target = clean ? path.join(config.vaultPath, clean) : config.vaultPath;
-  if (fs.existsSync(target)) {
+  const target = relativePath ? resolveExistingVaultSubpath(relativePath) : config.vaultPath;
+  if (target && fs.existsSync(target)) {
     shell.openPath(target);
     return true;
   }
@@ -1635,6 +1680,7 @@ ipcMain.handle('vault:savePage', (_e, page) => savePageToDisk(page));
 ipcMain.handle('vault:deletePagePermanently', (_e, pageId) => {
   const filePath = findFileById(pageId);
   if (filePath && fs.existsSync(filePath)) {
+    lastSelfWriteAt = Date.now();
     fs.unlinkSync(filePath);
     return true;
   }
@@ -1924,6 +1970,7 @@ ipcMain.handle('cloud:connectDrive', async (_e, { targetPath, copyExisting = tru
     vaultName: path.basename(config.vaultPath),
     cloudStatus: detectCloudDrives(),
     pages: listAllPages(),
+    folders: listAllFolders(),
   };
 });
 
@@ -1990,6 +2037,7 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl }) => {
     message: pushSummary,
     lastGitSyncAt: nowIso,
     pages: listAllPages(),
+    folders: listAllFolders(),
   };
 });
 
@@ -2034,5 +2082,470 @@ ipcMain.handle('vault:exportPDF', async (_e, { title }) => {
     pageSize: 'A4',
   });
   fs.writeFileSync(result.filePath, pdfData);
+  return result.filePath;
+});
+
+
+// ================= GITHUB RELEASE UPDATE CHECKER =================
+
+const GITHUB_REPO = 'dlfm890-lgtm/folio-notes';
+const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
+
+function compareSemver(a, b) {
+  const pa = String(a || '0.0.0')
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0')
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const na = pa[i] || 0;
+    const nb = pb[i] || 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
+ipcMain.handle('app:checkUpdate', async () => {
+  const currentVersion = app.getVersion();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `Folio-Desktop/${currentVersion}`,
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) {
+      return {
+        currentVersion,
+        latestVersion: currentVersion,
+        hasUpdate: false,
+        releaseUrl: GITHUB_RELEASES_URL,
+        releaseName: '',
+        releaseNotes: '',
+        publishedAt: null,
+        downloadUrl: GITHUB_RELEASES_URL,
+        error: `GitHub 응답 오류 (${res.status})`,
+      };
+    }
+
+    const data = await res.json();
+    const latestVersion = String(data.tag_name || currentVersion).replace(/^v/i, '');
+    const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+
+    // Pick best OS-matched installer asset
+    let matchedAsset = null;
+    if (process.platform === 'win32') {
+      matchedAsset =
+        assets.find((a) => /setup.*\.exe$/i.test(a.name || '')) ||
+        assets.find((a) => /\.exe$/i.test(a.name || '')) ||
+        assets.find((a) => /win.*\.zip$/i.test(a.name || ''));
+    } else if (process.platform === 'darwin') {
+      matchedAsset = assets.find((a) => /\.dmg$/i.test(a.name || ''));
+    }
+
+    return {
+      currentVersion,
+      latestVersion,
+      hasUpdate,
+      releaseUrl: data.html_url || GITHUB_RELEASES_URL,
+      releaseName: data.name || `v${latestVersion}`,
+      releaseNotes: String(data.body || '').slice(0, 1200),
+      publishedAt: data.published_at || null,
+      downloadUrl: matchedAsset?.browser_download_url || data.html_url || GITHUB_RELEASES_URL,
+    };
+  } catch (err) {
+    return {
+      currentVersion,
+      latestVersion: currentVersion,
+      hasUpdate: false,
+      releaseUrl: GITHUB_RELEASES_URL,
+      releaseName: '',
+      releaseNotes: '',
+      publishedAt: null,
+      downloadUrl: GITHUB_RELEASES_URL,
+      error: err?.message || '업데이트 확인 실패',
+    };
+  }
+});
+
+// ================= SCHEDULE (.ICS) & LOCAL AGENT BRIDGE =================
+
+function escapeICS(text) {
+  return String(text || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
+function getScheduledItems({ from, to, includeDone = false } = {}) {
+  const pages = listAllPages().filter((p) => !p.isTrashed);
+  const dbMap = new Map(pages.filter((p) => p.type === 'database').map((db) => [db.id, db.title]));
+  const items = [];
+  for (const p of pages) {
+    const dueDate = p.props?.dueDate || p.yamlMeta?.dueDate || p.yamlMeta?.date || '';
+    if (!dueDate || !/^\d{4}-\d{2}-\d{2}/.test(String(dueDate))) continue;
+    const dateOnly = String(dueDate).slice(0, 10);
+    const done = Boolean(p.props?.done) || p.props?.status === '완료';
+    if (!includeDone && done) continue;
+    if (from && dateOnly < from) continue;
+    if (to && dateOnly > to) continue;
+    items.push({
+      id: p.id,
+      title: p.title || '제목 없음',
+      dueDate: dateOnly,
+      status: p.props?.status || '',
+      priority: p.props?.priority || '보통',
+      tags: Array.isArray(p.props?.tags) ? p.props.tags : [],
+      done,
+      databaseId: p.parentId || null,
+      databaseTitle: p.parentId ? dbMap.get(p.parentId) || '' : '',
+      folder: p.folder || '',
+      updatedAt: p.updatedAt,
+      contentPreview: (p.content || '').slice(0, 240),
+    });
+  }
+  return items.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+}
+
+function buildScheduleICS(items) {
+  const nowStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Folio//Local Workspace Calendar//KO',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'X-WR-CALNAME:Folio 일정',
+  ];
+
+  for (const item of items) {
+    const dt = item.dueDate.replace(/-/g, '');
+    const nextDate = new Date(`${item.dueDate}T00:00:00Z`);
+    nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+    const dtEnd = nextDate.toISOString().slice(0, 10).replace(/-/g, '');
+    const statusTag = item.status ? `[${item.status}] ` : '';
+    const descParts = [];
+    if (item.databaseTitle) descParts.push(`데이터베이스: ${item.databaseTitle}`);
+    if (item.priority) descParts.push(`우선순위: ${item.priority}`);
+    if (item.tags.length > 0) descParts.push(`태그: ${item.tags.map((t) => `#${t}`).join(' ')}`);
+    if (item.contentPreview) descParts.push(item.contentPreview);
+
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${item.id}@folio.local`,
+      `DTSTAMP:${nowStamp}`,
+      `DTSTART;VALUE=DATE:${dt}`,
+      `DTEND;VALUE=DATE:${dtEnd}`,
+      `SUMMARY:${escapeICS(`${statusTag}${item.title}`)}`,
+      `DESCRIPTION:${escapeICS(descParts.join('\n'))}`,
+      'END:VEVENT'
+    );
+  }
+
+  lines.push('END:VCALENDAR', '');
+  return lines.join('\r\n');
+}
+
+function ensureExternalMcpScript() {
+  const destPath = path.join(app.getPath('userData'), 'folio-mcp-server.cjs');
+  const srcPath = path.join(__dirname, 'folio-mcp-server.cjs');
+  try {
+    if (fs.existsSync(srcPath)) {
+      const content = fs.readFileSync(srcPath, 'utf-8');
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      fs.writeFileSync(destPath, content, 'utf-8');
+      return destPath;
+    }
+  } catch (err) {
+    console.error('Failed to export MCP script:', err);
+  }
+  return srcPath;
+}
+
+function getAgentBridgeStatusPayload() {
+  const port = bridgeRunningPort || config.bridge?.port || 43120;
+  return {
+    enabled: Boolean(config.bridge?.enabled),
+    running: Boolean(bridgeServer && bridgeServer.listening),
+    port,
+    baseUrl: `http://127.0.0.1:${port}`,
+    token: config.bridge?.token || '',
+    mcpScriptPath: ensureExternalMcpScript(),
+    vaultPath: config.vaultPath,
+  };
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk.toString('utf-8');
+      if (body.length > 2 * 1024 * 1024) {
+        reject(new Error('Payload too large'));
+      }
+    });
+    req.on('end', () => {
+      if (!body.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(body));
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function notifyVaultUpdated() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('vault:changed');
+  }
+}
+
+function startAgentBridgeServer() {
+  if (bridgeServer && bridgeServer.listening) return;
+  if (!config.bridge?.token) {
+    config.bridge = { ...(config.bridge || {}), token: generateBridgeToken() };
+    saveConfig();
+  }
+
+  const desiredPort = Number(config.bridge?.port) || 43120;
+
+  bridgeServer = http.createServer(async (req, res) => {
+    const sendJson = (status, data) => {
+      res.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': 'http://127.0.0.1',
+      });
+      res.end(JSON.stringify(data));
+    };
+
+    try {
+      const urlObj = new URL(req.url || '/', `http://127.0.0.1:${desiredPort}`);
+      const pathname = urlObj.pathname;
+
+      // Public local health check
+      if (req.method === 'GET' && pathname === '/api/health') {
+        return sendJson(200, {
+          ok: true,
+          app: 'Folio',
+          version: app.getVersion(),
+          vaultPath: config.vaultPath,
+        });
+      }
+
+      // Live iCalendar feed (accepts token via query ?token=... or Authorization header)
+      const authHeader = req.headers.authorization || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const queryToken = urlObj.searchParams.get('token') || '';
+      const expected = config.bridge?.token || '';
+      if (expected && bearer !== expected && queryToken !== expected) {
+        return sendJson(401, { error: 'Unauthorized: valid Bearer token required' });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/schedule.ics') {
+        const items = getScheduledItems({ includeDone: true });
+        const ics = buildScheduleICS(items);
+        res.writeHead(200, {
+          'Content-Type': 'text/calendar; charset=utf-8',
+          'Content-Disposition': 'inline; filename="folio-schedule.ics"',
+        });
+        return res.end(ics);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/pages') {
+        const folderFilter = urlObj.searchParams.get('folder') || '';
+        const q = (urlObj.searchParams.get('q') || '').trim().toLowerCase();
+        const pages = listAllPages()
+          .filter((p) => !p.isTrashed)
+          .filter((p) => (!folderFilter ? true : (p.folder || '').startsWith(folderFilter)))
+          .filter((p) =>
+            !q
+              ? true
+              : (p.title || '').toLowerCase().includes(q) ||
+                (p.content || '').toLowerCase().includes(q)
+          )
+          .map((p) => ({
+            id: p.id,
+            title: p.title,
+            icon: p.icon,
+            type: p.type,
+            folder: p.folder || '',
+            parentId: p.parentId,
+            props: p.props,
+            yamlMeta: p.yamlMeta,
+            updatedAt: p.updatedAt,
+          }));
+        return sendJson(200, { folders: listAllFolders(), pages });
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/pages/')) {
+        const pageId = decodeURIComponent(pathname.slice('/api/pages/'.length));
+        const page = listAllPages().find((p) => p.id === pageId && !p.isTrashed);
+        if (!page) return sendJson(404, { error: 'Page not found' });
+        return sendJson(200, page);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/pages') {
+        const body = await readJsonBody(req);
+        const nowIso = new Date().toISOString();
+        const newPage = {
+          id: `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          title: String(body.title || '새 페이지'),
+          icon: body.icon ?? '📄',
+          cover: body.cover ?? null,
+          parentId: body.parentId ?? null,
+          folder: body.folder ? normalizeRelativeFolder(body.folder) : '',
+          order: Date.now(),
+          isFavorite: Boolean(body.isFavorite),
+          isTrashed: false,
+          trashedAt: null,
+          type: body.type === 'database' ? 'database' : 'page',
+          props: body.props,
+          yamlMeta: body.yamlMeta,
+          content: String(body.content || ''),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        const saved = savePageToDisk(newPage);
+        notifyVaultUpdated();
+        return sendJson(201, saved);
+      }
+
+      if (req.method === 'PATCH' && pathname.startsWith('/api/pages/')) {
+        const pageId = decodeURIComponent(pathname.slice('/api/pages/'.length));
+        const existing = listAllPages().find((p) => p.id === pageId && !p.isTrashed);
+        if (!existing) return sendJson(404, { error: 'Page not found' });
+        const body = await readJsonBody(req);
+        const updated = {
+          ...existing,
+          ...(body.title !== undefined ? { title: String(body.title) } : {}),
+          ...(body.content !== undefined ? { content: String(body.content) } : {}),
+          ...(body.folder !== undefined ? { folder: normalizeRelativeFolder(body.folder) } : {}),
+          ...(body.props !== undefined ? { props: { ...(existing.props || {}), ...body.props } } : {}),
+          ...(body.yamlMeta !== undefined
+            ? { yamlMeta: { ...(existing.yamlMeta || {}), ...body.yamlMeta } }
+            : {}),
+        };
+        const saved = savePageToDisk(updated);
+        notifyVaultUpdated();
+        return sendJson(200, saved);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/schedule') {
+        const from = urlObj.searchParams.get('from') || undefined;
+        const to = urlObj.searchParams.get('to') || undefined;
+        const includeDone = urlObj.searchParams.get('includeDone') === 'true';
+        const items = getScheduledItems({ from, to, includeDone });
+        return sendJson(200, { count: items.length, items });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/schedule') {
+        const body = await readJsonBody(req);
+        if (!body.title || !body.dueDate) {
+          return sendJson(400, { error: 'title and dueDate (YYYY-MM-DD) are required' });
+        }
+        const all = listAllPages().filter((p) => !p.isTrashed);
+        const targetDb =
+          (body.databaseId && all.find((p) => p.id === body.databaseId && p.type === 'database')) ||
+          all.find((p) => p.type === 'database') ||
+          null;
+        const nowIso = new Date().toISOString();
+        const taskPage = {
+          id: `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          title: String(body.title),
+          icon: body.icon || '📅',
+          cover: null,
+          parentId: targetDb ? targetDb.id : null,
+          folder: targetDb?.folder || '',
+          order: Date.now(),
+          isFavorite: false,
+          isTrashed: false,
+          trashedAt: null,
+          type: 'page',
+          props: {
+            status: body.status || targetDb?.dbSchema?.statuses?.[0]?.label || '할 일',
+            priority: ['높음', '보통', '낮음'].includes(body.priority) ? body.priority : '보통',
+            dueDate: String(body.dueDate).slice(0, 10),
+            tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
+            done: Boolean(body.done),
+          },
+          content: String(body.content || ''),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        const saved = savePageToDisk(taskPage);
+        notifyVaultUpdated();
+        return sendJson(201, saved);
+      }
+
+      return sendJson(404, { error: 'Endpoint not found' });
+    } catch (err) {
+      return sendJson(500, { error: err?.message || 'Internal Server Error' });
+    }
+  });
+
+  bridgeServer.on('error', (err) => {
+    console.error('Agent Bridge server error:', err);
+  });
+
+  bridgeServer.listen(desiredPort, '127.0.0.1', () => {
+    const addr = bridgeServer.address();
+    bridgeRunningPort = typeof addr === 'object' && addr ? addr.port : desiredPort;
+  });
+}
+
+function stopAgentBridgeServer() {
+  if (bridgeServer) {
+    try {
+      bridgeServer.close();
+    } catch {
+      // ignore
+    }
+    bridgeServer = null;
+  }
+}
+
+ipcMain.handle('bridge:getStatus', () => getAgentBridgeStatusPayload());
+
+ipcMain.handle('bridge:setEnabled', async (_e, enabled) => {
+  config.bridge = {
+    ...(config.bridge || {}),
+    enabled: Boolean(enabled),
+    port: Number(config.bridge?.port) || 43120,
+    token: config.bridge?.token || generateBridgeToken(),
+  };
+  saveConfig();
+  if (config.bridge.enabled) {
+    startAgentBridgeServer();
+    await new Promise((r) => setTimeout(r, 120));
+  } else {
+    stopAgentBridgeServer();
+  }
+  return getAgentBridgeStatusPayload();
+});
+
+ipcMain.handle('schedule:exportICS', async () => {
+  const items = getScheduledItems({ includeDone: true });
+  const ics = buildScheduleICS(items);
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: 'Folio 일정 캘린더(.ics) 내보내기',
+    defaultPath: path.join(app.getPath('desktop'), 'Folio-Schedule.ics'),
+    filters: [{ name: 'iCalendar', extensions: ['ics'] }],
+  });
+  if (result.canceled || !result.filePath) return false;
+  fs.writeFileSync(result.filePath, ics, 'utf-8');
   return result.filePath;
 });

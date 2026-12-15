@@ -214,7 +214,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                   <li>목록(<code>- </code>, <code>1. </code>, <code>[] </code>)에서 <strong>Tab / Shift+Tab</strong> 으로 다단계 중첩 들여쓰기가 됩니다.</li>
                   <li><strong>{alt}+↑/↓</strong> 로 하위 트리를 통째로 이동하고, <strong>{mod}+.</strong> 으로 하위 항목을 접고 펼 수 있습니다.</li>
                   <li>하위 항목이 있는 불릿(<code>•</code>)을 클릭하면 해당 트리만 집중 편집하는 <strong>줌인(Zoom-in)</strong> 모드로 들어갑니다.</li>
-                  <li>페이지 상단 <strong>YAML 속성</strong> 버튼으로 Obsidian/LLM-wiki 호환 메타데이터를 자유롭게 편집할 수 있습니다.</li>
+                  <li>페이지 상단 <strong>YAML 속성</strong> 버튼으로 표준 Markdown · YAML Frontmatter · LLM-wiki 호환 메타데이터를 자유롭게 편집할 수 있습니다.</li>
                 </ul>
               </div>
             </div>

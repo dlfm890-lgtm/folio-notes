@@ -40,10 +40,12 @@ npm start
 
 ### 1. 100% 로컬 마크다운(`.md`) 보관함 · 실제 OS 폴더 · 범용 YAML
 - 기본 보관함(`~/Documents/FolioVault`)에 모든 문서가 표준 **Markdown + YAML Frontmatter**(`.md`)로 저장됩니다.
-- **무한 계층 OS 중첩 폴더 트리 (`v1.2.0`)**: 폴더 안에 하위 폴더를 무한히 생성(예: `개발 업무 → 3D 설계 / 2D 설계 / 설계변경통보서 작성 / BOM / 타부서 이관 자료`), 폴더 이름 바꾸기·삭제·드래그 앤 드롭 페이지 이동, 탐색기/Finder 바로 열기를 지원하며 실제 OS 디렉토리로 저장되어 Obsidian · 외부 AI 에이전트 · RAG 파이프라인과 100% 호환됩니다.
+- **무한 계층 OS 중첩 폴더 트리 (`v1.2.0`)**: 폴더 안에 하위 폴더를 무한히 생성(예: `개발 업무 → 3D 설계 / 2D 설계 / 설계변경통보서 작성 / BOM / 타부서 이관 자료`), 폴더 이름 바꾸기·삭제·드래그 앤 드롭 페이지 이동, 탐색기/Finder 바로 열기를 지원하며 실제 OS 디렉토리로 저장되어 표준 Markdown 도구 · 외부 AI 에이전트 · RAG 파이프라인과 호환됩니다.
 - **범용 YAML 속성 편집기 (`v1.1.0`)**: 모든 일반 페이지 상단에서 임의의 YAML Frontmatter 키-값(`author`, `category`, `source` 등)을 UI로 바로 추가·편집할 수 있습니다.
 - 첨부 이미지·음성 파일은 `_assets/`, 삭제된 문서는 `.trash/`, 버전 스냅샷은 `.history/` 폴더에 자동 정리됩니다.
-- **외부 파일 실시간 감시(`fs.watch`, 하위 폴더 포함)**: VS Code, Obsidian, Finder 등에서 `.md` 파일을 수정하면 Folio에 즉시 반영됩니다.
+- **외부 파일 실시간 감시(`fs.watch`, 하위 폴더 포함)**: VS Code, Finder, 탐색기 등 외부 도구에서 `.md` 파일이나 폴더를 수정하면 Folio에 즉시 반영됩니다.
+- **GitHub 자동 업데이트 알림 (`v1.2.2`)**: 앱 실행 시 GitHub Releases의 최신 버전을 자동 확인해 새 버전이 올라오면 상단 알림 배너와 사이드바 배지로 안내하며, 원클릭으로 GitHub 릴리즈 페이지로 이동합니다.
+- **외부 AI 에이전트(MCP · REST API) & 캘린더(`.ics`) 연동 (`v1.2.2`)**: 로컬 전용(`127.0.0.1`) Bearer 토큰 인증 브릿지와 무의존성 MCP 서버를 내장해 **Codex · Claude · Muse · Antigravity · Cursor** 등 외부 에이전트가 Folio의 노트와 일정을 조회·추가할 수 있으며, 표준 `.ics` 파일 내보내기 및 실시간 피드로 Apple/Google/Outlook 캘린더와 연동됩니다.
 
 ### 2. 블록 에디터 · 아웃라이너(Outliner) & `/` 슬래시 명령어
 - **아웃라이너 모드 (`v1.1.0`)**: `Tab` / `Shift+Tab` 다단계 중첩 들여쓰기(표준 2칸 마크다운 리스트), `Cmd + .` 하위 트리 접기/펼치기, `Option + ↑/↓` 하위 트리 통째 이동, 불릿 클릭 **줌인(Zoom-in)** & 경로 바 지원.
@@ -108,3 +110,4 @@ npm start
 - **라이선스**: 본 프로젝트는 [MIT License](./LICENSE)로 배포되는 독립적인 개인 오픈소스 소프트웨어입니다. 배포 바이너리(`.dmg`)에는 Electron 및 Chromium의 오픈소스 라이선스 고지(`LICENSES.chromium.html`, `LICENSE`)가 함께 포함되어 있습니다.
 - **상표 귀속**: 본 문서 및 앱에 언급된 모든 타사 제품명과 상표(Google Gemini, Google Drive, Apple macOS, iCloud Drive, OpenAI Codex, Anthropic Claude, GitHub 등)는 각 소유권자의 자산이며, Folio는 해당 기업들과 제휴하거나 공식 승인된 제품이 아닙니다.
 - **프라이버시 및 데이터 처리**: Folio는 별도의 개발자 서버를 운영하지 않습니다. 모든 노트와 파일은 사용자의 로컬 기기(또는 사용자가 직접 연결한 클라우드 드라이브)에만 저장되며, AI 어시스턴트 및 음성 받아쓰기 기능 사용 시에만 사용자가 직접 입력한 API 키 또는 로컬 CLI를 통해 해당 AI 제공사로 데이터가 전송됩니다.
+- **독립 프로젝트 및 상표 고지 (Trademark Notice)**: Folio는 독자적으로 설계·개발된 오픈소스 프로젝트이며 Notion Labs, Inc., Dynalist Inc.(Obsidian) 등 제3자 소프트웨어 개발사와 제휴·승인·후원 관계가 없습니다. 본 저장소와 앱은 제3자의 소스코드, 상표, 로고, 아이콘 또는 저작 자산을 사용하지 않으며, 표준 Markdown/YAML/iCalendar(`.ics`)/MCP 규격을 기반으로 동작합니다.
