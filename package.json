@@ -11,7 +11,7 @@
     "build": "vite build",
     "start": "vite build && electron .",
     "electron": "electron .",
-    "dist:win": "vite build && electron-builder --win nsis --x64"
+    "dist:win": "vite build && electron-builder --win nsis --x64 --publish never"
   },
   "build": {
     "appId": "com.folio.notes",
