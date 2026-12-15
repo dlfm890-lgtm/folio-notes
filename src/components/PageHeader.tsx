@@ -75,9 +75,11 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   };
 
   const handleAddTag = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' && !e.nativeEvent.isComposing && tagInput.trim()) {
+    if ((e.key === 'Enter' || e.key === ',') && !e.nativeEvent.isComposing && tagInput.trim()) {
       e.preventDefault();
-      const next = Array.from(new Set([...(props?.tags || []), tagInput.trim()]));
+      const cleaned = tagInput.trim().replace(/^#+/, '').replace(/,+$/, '').trim();
+      if (!cleaned) return;
+      const next = Array.from(new Set([...(props?.tags || []), cleaned]));
       updateProps({ tags: next });
       setTagInput('');
     }
@@ -305,6 +307,41 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
           } leading-tight mb-3`}
         />
 
+        {/* Universal Tag Bar for every normal note (always visible under title) */}
+        {!parentDatabase && (
+          <div className="mb-4 flex flex-wrap items-center gap-1.5 text-[12px]">
+            <Tag size={13} className="text-[var(--text-muted)] shrink-0 mr-0.5" />
+            {(props?.tags || []).map((tag) => (
+              <span
+                key={`nt-${tag}`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-300 font-medium"
+              >
+                #{tag}
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateProps({
+                      tags: (props?.tags || []).filter((t) => t !== tag),
+                    })
+                  }
+                  className="hover:text-rose-500 transition-colors"
+                  title="태그 삭제"
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+            <input
+              type="text"
+              value={tagInput}
+              onChange={(e) => setTagInput(e.target.value)}
+              onKeyDown={handleAddTag}
+              placeholder="+ 태그 추가 (Enter)"
+              className="px-2 py-0.5 rounded-full bg-transparent hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-sidebar)] border border-transparent focus:border-blue-500/40 outline-none text-[12px] placeholder:text-[var(--text-muted)]/65 w-36 transition-colors"
+            />
+          </div>
+        )}
+
         {/* Universal YAML Frontmatter Properties Panel (Obsidian / LLM-wiki compatible) */}
         {!compact && (yamlOpen || (page.yamlMeta && Object.keys(page.yamlMeta).length > 0)) && (
           <div className="mb-4 py-3 px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 space-y-2 text-[12.5px]">
@@ -402,7 +439,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         )}
 
         {/* Database Item Properties Panel (when page belongs to a database) */}
-        {(parentDatabase || page.props) && (
+        {parentDatabase && (
           <div className="mb-5 py-3 px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/60 space-y-2.5 text-[13px]">
             <div className="grid grid-cols-[100px_1fr] items-center gap-2">
               <span className="text-[var(--text-muted)] flex items-center gap-1.5">

@@ -1612,6 +1612,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      plugins: true,
     },
   });
 
@@ -1713,6 +1714,7 @@ app.whenReady().then(() => {
         '.gif': 'image/gif',
         '.webp': 'image/webp',
         '.svg': 'image/svg+xml',
+        '.pdf': 'application/pdf',
       };
       const contentType = mimeMap[ext] || 'application/octet-stream';
       const stat = fs.statSync(fullPath);
@@ -3612,7 +3614,7 @@ function buildMarkdownTable(rows) {
   return [header, sep, ...body].join('\n');
 }
 
-async function extractHwpxMarkdown(filePath) {
+async function extractHwpxMarkdown(filePath, vaultPath) {
   const JSZip = require('jszip');
   const buf = fs.readFileSync(filePath);
   const zip = await JSZip.loadAsync(buf);
@@ -3620,10 +3622,21 @@ async function extractHwpxMarkdown(filePath) {
     .filter((name) => /^Contents\/section\d+\.xml$/i.test(name))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
+  const extractParagraphText = (xmlChunk) => {
+    const normalized = xmlChunk
+      .replace(/<hp:lineBreak\s*\/>/gi, '\n')
+      .replace(/<hp:tab\b[^>]*\/>/gi, ' ');
+    const tMatches = normalized.match(/<hp:t[^>]*>([\s\S]*?)<\/hp:t>/g) || [];
+    return tMatches
+      .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
+      .join('')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+  };
+
   const blocks = [];
   for (const secName of sectionNames) {
     const xml = await zip.files[secName].async('string');
-    // Extract tables first and replace with placeholders so table cells aren't duplicated as stray paragraphs
     const tableMap = new Map();
     let tableIdx = 0;
     const xmlWithTableTokens = xml.replace(/<hp:tbl\b[\s\S]*?<\/hp:tbl>/g, (tblXml) => {
@@ -3632,11 +3645,11 @@ async function extractHwpxMarkdown(filePath) {
       for (const trXml of trMatches) {
         const tcMatches = trXml.match(/<hp:tc\b[\s\S]*?<\/hp:tc>/g) || [];
         const rowCells = tcMatches.map((tcXml) => {
-          const tMatches = tcXml.match(/<hp:t[^>]*>([\s\S]*?)<\/hp:t>/g) || [];
-          return tMatches
-            .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
-            .join(' ')
-            .trim();
+          const cellParas = tcXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [tcXml];
+          return cellParas
+            .map((cp) => extractParagraphText(cp))
+            .filter(Boolean)
+            .join(' ');
         });
         if (rowCells.some(Boolean)) rows.push(rowCells);
       }
@@ -3647,11 +3660,7 @@ async function extractHwpxMarkdown(filePath) {
 
     const pMatches = xmlWithTableTokens.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [];
     for (const pXml of pMatches) {
-      const tMatches = pXml.match(/<hp:t[^>]*>([\s\S]*?)<\/hp:t>/g) || [];
-      const line = tMatches
-        .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
-        .join('')
-        .trim();
+      const line = extractParagraphText(pXml);
       if (!line) continue;
       if (tableMap.has(line)) {
         const mdTbl = tableMap.get(line);
@@ -3661,10 +3670,29 @@ async function extractHwpxMarkdown(filePath) {
       blocks.push(line);
     }
   }
+
+  // Extract embedded BinData images if any
+  if (vaultPath) {
+    const imgEntries = Object.keys(zip.files).filter((n) =>
+      /^BinData\/.+\.(png|jpg|jpeg|gif|webp)$/i.test(n)
+    );
+    for (const imgName of imgEntries.slice(0, 12)) {
+      try {
+        const imgBuf = await zip.files[imgName].async('nodebuffer');
+        const ext = path.extname(imgName).toLowerCase() || '.png';
+        const outName = `hwpx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${ext}`;
+        fs.writeFileSync(path.join(vaultPath, '_assets', outName), imgBuf);
+        blocks.push(`![${path.basename(imgName)}](_assets/${outName})`);
+      } catch {
+        // ignore single image extraction error
+      }
+    }
+  }
+
   return blocks.join('\n\n');
 }
 
-async function extractDocxMarkdown(filePath) {
+async function extractDocxMarkdown(filePath, vaultPath) {
   const JSZip = require('jszip');
   const buf = fs.readFileSync(filePath);
   const zip = await JSZip.loadAsync(buf);
@@ -3681,11 +3709,17 @@ async function extractDocxMarkdown(filePath) {
       for (const trXml of trMatches) {
         const tcMatches = trXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || [];
         const rowCells = tcMatches.map((tcXml) => {
-          const tMatches = tcXml.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
-          return tMatches
-            .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
-            .join('')
-            .trim();
+          const cellParas = tcXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [tcXml];
+          return cellParas
+            .map((cp) => {
+              const tMatches = cp.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+              return tMatches
+                .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
+                .join('')
+                .trim();
+            })
+            .filter(Boolean)
+            .join(' ');
         });
         if (rowCells.some(Boolean)) rows.push(rowCells);
       }
@@ -3728,7 +3762,6 @@ async function extractDocxMarkdown(filePath) {
 
   const blocks = parseDocxXmlToBlocks(xml);
 
-  // Also include footnotes if present (inspired by IeumOffice/GenOffice docx structure parser)
   const footnotesEntry = zip.files['word/footnotes.xml'];
   if (footnotesEntry) {
     try {
@@ -3742,7 +3775,107 @@ async function extractDocxMarkdown(filePath) {
     }
   }
 
+  // Extract embedded media images
+  if (vaultPath) {
+    const imgEntries = Object.keys(zip.files).filter((n) =>
+      /^word\/media\/.+\.(png|jpg|jpeg|gif|webp)$/i.test(n)
+    );
+    for (const imgName of imgEntries.slice(0, 12)) {
+      try {
+        const imgBuf = await zip.files[imgName].async('nodebuffer');
+        const ext = path.extname(imgName).toLowerCase() || '.png';
+        const outName = `docx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${ext}`;
+        fs.writeFileSync(path.join(vaultPath, '_assets', outName), imgBuf);
+        blocks.push(`![${path.basename(imgName)}](_assets/${outName})`);
+      } catch {
+        // ignore single image extraction error
+      }
+    }
+  }
+
   return blocks.join('\n\n');
+}
+
+async function extractPdfWithGeminiVision(filePath, fileName) {
+  const apiKey = (config.ai?.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  const stat = fs.statSync(filePath);
+  if (stat.size > 16 * 1024 * 1024) return null; // skip >16MB inline PDF
+  const ai = await getGoogleGenAIClient();
+  const base64Pdf = fs.readFileSync(filePath).toString('base64');
+  const preferred = config.ai?.geminiModel || 'gemini-2.5-flash';
+  const pool = [preferred, 'gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'].filter(
+    (m, i, arr) => m && arr.indexOf(m) === i
+  );
+  const prompt = [
+    `첨부된 PDF 문서("${fileName}")의 모든 텍스트와 구조를 정확하게 읽어 깔끔한 마크다운(.md)으로 변환해 주세요.`,
+    '규칙:',
+    '1. 내용을 임의로 요약하거나 생략하지 말고 원문 내용을 최대한 충실히 복원하세요.',
+    '2. 제목/소제목은 #, ##, ### 계층으로, 목록은 - 또는 1. 로, 표는 마크다운 표(| ... |)로, 수식은 $...$ / $$...$$ 로 깔끔하게 정리하세요.',
+    '3. 깨진 줄바꿈이나 불필요한 페이지 번호·머리글/바닥글은 자연스럽게 정리하세요.',
+    '4. 설명 문구 없이 변환된 마크다운 본문만 바로 출력하세요.',
+  ].join('\n');
+
+  for (const modelName of pool) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType: 'application/pdf', data: base64Pdf } },
+              { text: prompt },
+            ],
+          },
+        ],
+      });
+      const out = (response.text || '').trim();
+      if (out.length > 40) return out;
+    } catch {
+      // try next model
+    }
+  }
+  return null;
+}
+
+async function polishImportedMarkdownWithAI({ rawMarkdown, ext, fileName }) {
+  const trimmed = String(rawMarkdown || '').trim();
+  if (trimmed.length < 30 || trimmed.length > 22000) return null;
+  const hasGemini = Boolean((config.ai?.geminiApiKey || process.env.GEMINI_API_KEY || '').trim());
+  const hasOpenAI = Boolean((config.ai?.openaiApiKey || process.env.OPENAI_API_KEY || '').trim());
+  const hasClaude = Boolean((config.ai?.claudeApiKey || process.env.ANTHROPIC_API_KEY || '').trim());
+  if (!hasGemini && !hasOpenAI && !hasClaude) return null;
+
+  const prompt = [
+    `아래는 "${fileName}" (${ext.toUpperCase()}) 문서에서 자동 추출한 원시 텍스트입니다.`,
+    '마크다운 깨짐과 인식 오류를 최소화하여 읽기 깔끔한 마크다운(.md) 문서로 정돈해 주세요.',
+    '',
+    '규칙:',
+    '1. 원문 내용을 요약하거나 삭제하지 말고 모든 내용을 보존하세요.',
+    '2. 깨진 한글 띄어쓰기·문장 중간 줄바꿈을 자연스럽게 복원하세요.',
+    '3. 문서 구조에 맞게 #, ##, ### 제목, 글머리 기호(-), 마크다운 표(| ... |), 인용(>)을 깔끔히 정리하세요.',
+    '4. 이미지 링크(![...](_assets/...))가 있으면 그대로 유지하세요.',
+    '5. 부가 설명 없이 정돈된 마크다운 본문만 출력하세요.',
+  ].join('\n');
+
+  try {
+    let res = null;
+    if (hasGemini) {
+      res = await runGeminiAI({ prompt, context: trimmed, pageTitle: fileName });
+    } else if (hasOpenAI) {
+      res = await runOpenAIAPI({ prompt, context: trimmed, pageTitle: fileName });
+    } else if (hasClaude) {
+      res = await runClaudeAPI({ prompt, context: trimmed, pageTitle: fileName });
+    }
+    const out = String(res?.text || '').trim().replace(/^```(?:markdown|md)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
+    if (out.length >= Math.min(40, trimmed.length * 0.4)) {
+      return out;
+    }
+  } catch {
+    // graceful fallback to raw local extraction
+  }
+  return null;
 }
 
 async function extractPdfMarkdown(filePath) {
@@ -3829,22 +3962,64 @@ ipcMain.handle('vault:importDocuments', async () => {
         attachRel = `_assets/${assetFile}`;
         fs.copyFileSync(srcPath, path.join(config.vaultPath, '_assets', assetFile));
 
+        let aiEnhanced = false;
         if (ext === '.hwpx') {
           icon = '📘';
           category = '한글문서';
-          body = await extractHwpxMarkdown(srcPath);
+          const rawExtracted = await extractHwpxMarkdown(srcPath, config.vaultPath);
+          const polished = await polishImportedMarkdownWithAI({
+            rawMarkdown: rawExtracted,
+            ext,
+            fileName: path.basename(srcPath),
+          });
+          if (polished) {
+            body = polished;
+            aiEnhanced = true;
+          } else {
+            body = rawExtracted;
+          }
         } else if (ext === '.docx') {
           icon = '📝';
           category = '워드문서';
-          body = await extractDocxMarkdown(srcPath);
+          const rawExtracted = await extractDocxMarkdown(srcPath, config.vaultPath);
+          const polished = await polishImportedMarkdownWithAI({
+            rawMarkdown: rawExtracted,
+            ext,
+            fileName: path.basename(srcPath),
+          });
+          if (polished) {
+            body = polished;
+            aiEnhanced = true;
+          } else {
+            body = rawExtracted;
+          }
         } else {
           icon = '📕';
           category = 'PDF논문';
-          body = await extractPdfMarkdown(srcPath);
+          // Prefer Gemini native PDF Vision OCR when Gemini API key is configured
+          const visionMd = await extractPdfWithGeminiVision(srcPath, path.basename(srcPath));
+          if (visionMd) {
+            body = visionMd;
+            aiEnhanced = true;
+          } else {
+            const rawExtracted = await extractPdfMarkdown(srcPath);
+            const polished = await polishImportedMarkdownWithAI({
+              rawMarkdown: rawExtracted,
+              ext,
+              fileName: path.basename(srcPath),
+            });
+            if (polished) {
+              body = polished;
+              aiEnhanced = true;
+            } else {
+              body = rawExtracted;
+            }
+          }
         }
 
-        const header = `> [!NOTE] 📎 원본 문서 첨부: [${path.basename(srcPath)}](${attachRel})\n\n#${category}\n\n`;
-        body = `${header}${body || '*(텍스트를 추출할 수 없는 이미지 기반 문서입니다. 위 첨부 링크를 클릭해 원본을 열어보세요.)*'}`;
+        const aiTag = aiEnhanced ? ' · ✨ AI 정밀 변환 적용' : '';
+        const header = `> [!NOTE] 📎 원본 문서 첨부: [${path.basename(srcPath)}](${attachRel})${aiTag}\n\n`;
+        body = `${header}${body || '*(텍스트를 추출할 수 없는 이미지 기반 문서입니다. 아래 PDF 미리보기 또는 위 첨부 링크를 확인해 보세요.)*'}`;
       } else {
         const raw = fs.readFileSync(srcPath, 'utf-8');
         const parsed = matter(raw);
@@ -3862,6 +4037,13 @@ ipcMain.handle('vault:importDocuments', async () => {
         isTrashed: false,
         trashedAt: null,
         type: 'page',
+        props: {
+          status: '할 일',
+          priority: '보통',
+          dueDate: '',
+          tags: [category],
+          done: false,
+        },
         yamlMeta: { category, sourceFile: path.basename(srcPath) },
         content: body,
         createdAt: nowIso,

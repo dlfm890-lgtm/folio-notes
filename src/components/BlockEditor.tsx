@@ -171,6 +171,23 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   const [dragOverBlockId, setDragOverBlockId] = useState<string | null>(null);
   const [formatBar, setFormatBar] = useState<FormatToolbarState | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [pdfExpanded, setPdfExpanded] = useState(true);
+  const [pdfTall, setPdfTall] = useState(false);
+
+  const attachedPdfs = useMemo(() => {
+    const found: Array<{ name: string; relPath: string }> = [];
+    const seen = new Set<string>();
+    const rx = /\[([^\]]*)\]\((_assets\/[^\s)]+\.pdf)\)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(markdown || '')) !== null) {
+      const relPath = m[2];
+      if (seen.has(relPath)) continue;
+      seen.add(relPath);
+      const name = (m[1] || relPath.split('/').pop() || '문서.pdf').replace(/^📎\s*원본 문서 첨부:\s*/i, '').trim();
+      found.push({ name, relPath });
+    }
+    return found;
+  }, [markdown]);
   const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
   const [editingToggleId, setEditingToggleId] = useState<string | null>(null);
   const [zoomedBlockId, setZoomedBlockId] = useState<string | null>(null);
@@ -1984,6 +2001,60 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
         }}
         className="min-h-[120px] cursor-text"
       />
+
+      {/* Inline PDF Preview Viewer (renders attached _assets/*.pdf directly below the note) */}
+      {attachedPdfs.length > 0 && (
+        <div className="mt-6 space-y-4">
+          {attachedPdfs.map((pdf) => {
+            const pdfUrl = `${resolveAssetUrl(pdf.relPath)}#toolbar=1&navpanes=0&view=FitH`;
+            return (
+              <div
+                key={pdf.relPath}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50 overflow-hidden shadow-sm"
+              >
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] text-[12.5px]">
+                  <button
+                    type="button"
+                    onClick={() => setPdfExpanded((v) => !v)}
+                    className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] min-w-0"
+                  >
+                    {pdfExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    <span>📕 원본 PDF 미리보기</span>
+                    <span className="text-[11.5px] font-normal text-[var(--text-muted)] truncate">
+                      ({pdf.name})
+                    </span>
+                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {pdfExpanded && (
+                      <button
+                        type="button"
+                        onClick={() => setPdfTall((v) => !v)}
+                        className="px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      >
+                        {pdfTall ? '기본 높이' : '크게 보기'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => storage.openAsset(pdf.relPath)}
+                      className="px-2.5 py-1 rounded-md bg-blue-600/10 hover:bg-blue-600/20 text-blue-600 dark:text-blue-400 text-[11.5px] font-medium"
+                    >
+                      외부 앱으로 열기
+                    </button>
+                  </div>
+                </div>
+                {pdfExpanded && (
+                  <iframe
+                    src={pdfUrl}
+                    title={pdf.name}
+                    className={`w-full bg-white transition-all ${pdfTall ? 'h-[860px]' : 'h-[600px]'}`}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Child Pages Section */}
       {childPages.length > 0 && onSelectPage && (
