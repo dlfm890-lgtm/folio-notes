@@ -880,6 +880,42 @@ export const App: React.FC = () => {
     });
   }, [activePageId]);
 
+  const handleConvertPageToFolder = useCallback(
+    async (rootPage: PageDoc) => {
+      const folderBase = (rootPage.title || '새 폴더').replace(/[\\/:"*?<>|]/g, '_').trim() || '새 폴더';
+      const targetFolder = rootPage.folder ? `${rootPage.folder}/${folderBase}` : folderBase;
+      const updatedFolders = await storage.createFolder(targetFolder);
+      setFolders(updatedFolders);
+
+      // Collect all descendant pages of rootPage
+      const descendantIds = new Set<string>();
+      const queue = [rootPage.id];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const p of pages) {
+          if (!p.isTrashed && p.parentId === cur && !descendantIds.has(p.id)) {
+            descendantIds.add(p.id);
+            queue.push(p.id);
+          }
+        }
+      }
+
+      // Move rootPage and all descendants into the new real OS folder
+      updatePageById(rootPage.id, { folder: targetFolder, parentId: null });
+      for (const p of pages) {
+        if (descendantIds.has(p.id)) {
+          updatePageById(p.id, {
+            folder: targetFolder,
+            parentId: p.parentId === rootPage.id ? null : p.parentId,
+          });
+        }
+      }
+
+      showToast(`"${folderBase}"와 하위 ${descendantIds.size}개 노트를 실제 폴더(/${targetFolder})로 변환했습니다.`);
+    },
+    [pages, updatePageById, showToast]
+  );
+
   const handleBulkMoveToFolder = useCallback(
     (pageIds: string[], folderPath: string) => {
       for (const id of pageIds) {
@@ -1368,6 +1404,7 @@ export const App: React.FC = () => {
           onReparentPage={(pageId, newParentId) =>
             updatePageById(pageId, { parentId: newParentId })
           }
+          onConvertPageToFolder={handleConvertPageToFolder}
           onReorderPage={handleReorderPage}
           onBulkMoveToFolder={handleBulkMoveToFolder}
           onBulkAddTag={handleBulkAddTag}

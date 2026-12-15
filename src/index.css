@@ -237,7 +237,7 @@ body,
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: none;
   }
 }
 
@@ -248,7 +248,7 @@ body,
   }
   to {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: none;
   }
 }
 
@@ -259,7 +259,7 @@ body,
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    transform: none;
   }
 }
 
@@ -281,24 +281,24 @@ body,
   }
   to {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: none;
   }
 }
 
 .folio-tooltip-glass {
-  animation: folioTooltipIn 160ms var(--ease-spring) both;
+  animation: folioTooltipIn 160ms var(--ease-spring) backwards;
 }
 
 .animate-folio-fade-up {
-  animation: folioFadeUp 300ms var(--ease-spring) both;
+  animation: folioFadeUp 300ms var(--ease-spring) backwards;
 }
 
 .animate-folio-pop {
-  animation: folioPopIn 220ms var(--ease-spring) both;
+  animation: folioPopIn 220ms var(--ease-spring) backwards;
 }
 
 .animate-folio-slide-right {
-  animation: folioSlideInRight 280ms var(--ease-spring) both;
+  animation: folioSlideInRight 280ms var(--ease-spring) backwards;
 }
 
 .animate-folio-toast {

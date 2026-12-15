@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Table2,
   Columns3,
@@ -1060,68 +1061,70 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
         </div>
       )}
 
-      {/* ================= SIDE PEEK DRAWER ================= */}
-      {peekItem && (
-        <>
-          <div
-            className="fixed inset-0 z-40 bg-black/20"
-            onClick={() => setPeekItemId(null)}
-          />
-          <div className="fixed right-0 top-0 bottom-0 z-50 w-full max-w-[600px] bg-[var(--bg-primary)] border-l border-[var(--border-subtle)] shadow-2xl flex flex-col">
-            <div className="h-11 px-4 flex items-center justify-between border-b border-[var(--border-subtle)] shrink-0">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenFullPage(peekItem.id);
-                    setPeekItemId(null);
-                  }}
-                  className="flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <Maximize2 size={13} />
-                  전체 페이지로 열기
-                </button>
+      {/* ================= SIDE PEEK DRAWER (Portaled to body so always full-height) ================= */}
+      {peekItem &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[9970] bg-black/25 backdrop-blur-[1px]"
+              onClick={() => setPeekItemId(null)}
+            />
+            <div className="animate-folio-slide-right fixed right-0 top-0 bottom-0 z-[9980] w-full max-w-[620px] bg-[var(--bg-primary)] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-2xl flex flex-col">
+              <div className="h-11 px-4 flex items-center justify-between border-b border-[var(--border-subtle)] shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenFullPage(peekItem.id);
+                      setPeekItemId(null);
+                    }}
+                    className="flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Maximize2 size={13} />
+                    전체 페이지로 열기
+                  </button>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onTrashItem(peekItem);
+                      setPeekItemId(null);
+                    }}
+                    className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10"
+                    title="휴지통으로 이동"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPeekItemId(null)}
+                    className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+                    title="닫기"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTrashItem(peekItem);
-                    setPeekItemId(null);
-                  }}
-                  className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10"
-                  title="휴지통으로 이동"
-                >
-                  <Trash2 size={14} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPeekItemId(null)}
-                  className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
-                  title="닫기"
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            </div>
 
-            <div className="flex-1 overflow-y-auto">
-              <PageHeader
-                page={peekItem}
-                parentDatabase={database}
-                compact
-                onUpdatePage={(patch) => onUpdateItem(peekItem.id, patch)}
-              />
-              <BlockEditor
-                pageId={peekItem.id}
-                markdown={peekItem.content}
-                compact
-                onChangeMarkdown={(content) => onUpdateItem(peekItem.id, { content })}
-              />
+              <div className="flex-1 overflow-y-auto overflow-x-hidden">
+                <PageHeader
+                  page={peekItem}
+                  parentDatabase={database}
+                  compact
+                  onUpdatePage={(patch) => onUpdateItem(peekItem.id, patch)}
+                />
+                <BlockEditor
+                  pageId={peekItem.id}
+                  markdown={peekItem.content}
+                  compact
+                  onChangeMarkdown={(content) => onUpdateItem(peekItem.id, { content })}
+                />
+              </div>
             </div>
-          </div>
-        </>
-      )}
+          </>,
+          document.body
+        )}
     </div>
   );
 };

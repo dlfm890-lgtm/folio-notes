@@ -79,6 +79,7 @@ interface SidebarProps {
   onRestorePage: (page: PageDoc) => void;
   onDeleteForever: (pageId: string) => void;
   onReparentPage: (pageId: string, newParentId: string | null) => void;
+  onConvertPageToFolder: (page: PageDoc) => void;
   onReorderPage: (sourceId: string, targetId: string, position: 'before' | 'after') => void;
   onBulkMoveToFolder: (pageIds: string[], folderPath: string) => void;
   onBulkAddTag: (pageIds: string[], tag: string) => void;
@@ -131,6 +132,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRestorePage,
   onDeleteForever,
   onReparentPage,
+  onConvertPageToFolder,
   onReorderPage,
   onBulkMoveToFolder,
   onBulkAddTag,
@@ -152,7 +154,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [trashOpen, setTrashOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [trashQuery, setTrashQuery] = useState('');
-  const [menuPageId, setMenuPageId] = useState<string | null>(null);
+  const [menuPageState, setMenuPageState] = useState<{
+    page: PageDoc;
+    top: number;
+    left: number;
+  } | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
   const [multiSelectMode, setMultiSelectMode] = useState(false);
@@ -848,10 +854,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setMenuPageId(menuPageId === page.id ? null : page.id);
+                  if (menuPageState?.page.id === page.id) {
+                    setMenuPageState(null);
+                    return;
+                  }
+                  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                  const menuW = 184;
+                  const menuH = 220;
+                  const left = Math.min(window.innerWidth - menuW - 10, Math.max(10, rect.right - menuW));
+                  const top =
+                    rect.bottom + menuH > window.innerHeight - 10
+                      ? Math.max(10, rect.top - menuH - 4)
+                      : rect.bottom + 4;
+                  setMenuPageState({ page, top, left });
                 }}
                 className="p-1 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                title="더보기"
+                data-tip="페이지 메뉴"
               >
                 <MoreHorizontal size={13} />
               </button>
@@ -868,87 +886,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <Plus size={13} />
               </button>
             </div>
-
-            {menuPageId === page.id && (
-              <>
-                <div
-                  className="fixed inset-0 z-30"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuPageId(null);
-                  }}
-                />
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute right-2 top-8 z-40 w-44 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xl text-[13px]"
-                >
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                    onClick={() => {
-                      setRenameText(page.title || '');
-                      setRenamingId(page.id);
-                      setMenuPageId(null);
-                    }}
-                  >
-                    <Pencil size={14} />
-                    이름 바꾸기
-                  </button>
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                    onClick={() => {
-                      onToggleFavorite(page);
-                      setMenuPageId(null);
-                    }}
-                  >
-                    <Star size={14} className={page.isFavorite ? 'text-amber-400 fill-amber-400' : ''} />
-                    {page.isFavorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}
-                  </button>
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                    onClick={() => {
-                      onDuplicatePage(page);
-                      setMenuPageId(null);
-                    }}
-                  >
-                    <Copy size={14} />
-                    복제
-                  </button>
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                    onClick={() => {
-                      onExportMarkdown(page);
-                      setMenuPageId(null);
-                    }}
-                  >
-                    <Download size={14} />
-                    마크다운 내보내기
-                  </button>
-                  {page.parentId && (
-                    <button
-                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
-                      onClick={() => {
-                        onReparentPage(page.id, null);
-                        setMenuPageId(null);
-                      }}
-                    >
-                      <FolderOpen size={14} />
-                      최상위로 이동
-                    </button>
-                  )}
-                  <div className="my-1 border-t border-[var(--border-subtle)]" />
-                  <button
-                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-rose-500 hover:bg-rose-500/10"
-                    onClick={() => {
-                      onTrashPage(page);
-                      setMenuPageId(null);
-                    }}
-                  >
-                    <Trash2 size={14} />
-                    휴지통으로 이동
-                  </button>
-                </div>
-              </>
-            )}
           </div>
 
           {isExpanded && (
@@ -1881,6 +1818,103 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   ))
                 )}
               </div>
+            </div>
+          </>,
+          document.body
+        )}
+
+      {/* Portaled Page Context Menu (never clipped by accordion or sidebar!) */}
+      {menuPageState &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[9980]"
+              onClick={() => setMenuPageState(null)}
+            />
+            <div
+              style={{ top: menuPageState.top, left: menuPageState.left }}
+              onClick={(e) => e.stopPropagation()}
+              className="animate-folio-pop fixed z-[9990] w-44 py-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xl text-[12.5px]"
+            >
+              <button
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                onClick={() => {
+                  setRenameText(menuPageState.page.title || '');
+                  setRenamingId(menuPageState.page.id);
+                  setMenuPageState(null);
+                }}
+              >
+                <Pencil size={13} />
+                이름 바꾸기
+              </button>
+              <button
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                onClick={() => {
+                  onToggleFavorite(menuPageState.page);
+                  setMenuPageState(null);
+                }}
+              >
+                <Star
+                  size={13}
+                  className={menuPageState.page.isFavorite ? 'text-amber-400 fill-amber-400' : ''}
+                />
+                {menuPageState.page.isFavorite ? '즐겨찾기 해제' : '즐겨찾기에 추가'}
+              </button>
+              <button
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                onClick={() => {
+                  onDuplicatePage(menuPageState.page);
+                  setMenuPageState(null);
+                }}
+              >
+                <Copy size={13} />
+                복제
+              </button>
+              <button
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                onClick={() => {
+                  onExportMarkdown(menuPageState.page);
+                  setMenuPageState(null);
+                }}
+              >
+                <Download size={13} />
+                마크다운 내보내기
+              </button>
+              {(childrenMap.get(menuPageState.page.id) || []).length > 0 && (
+                <button
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 font-medium"
+                  onClick={() => {
+                    onConvertPageToFolder(menuPageState.page);
+                    setMenuPageState(null);
+                  }}
+                >
+                  <FolderPlus size={13} />
+                  실제 폴더로 변환
+                </button>
+              )}
+              {menuPageState.page.parentId && (
+                <button
+                  className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+                  onClick={() => {
+                    onReparentPage(menuPageState.page.id, null);
+                    setMenuPageState(null);
+                  }}
+                >
+                  <FolderOpen size={13} />
+                  최상위로 이동
+                </button>
+              )}
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
+              <button
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-rose-500 hover:bg-rose-500/10"
+                onClick={() => {
+                  onTrashPage(menuPageState.page);
+                  setMenuPageState(null);
+                }}
+              >
+                <Trash2 size={13} />
+                휴지통으로 이동
+              </button>
             </div>
           </>,
           document.body
