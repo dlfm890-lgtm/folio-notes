@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, Plus, Trash2, Tag, Folder, Sparkles } from 'lucide-react';
+import { fmtShortcut } from '../utils/platform';
 
 export interface NoteCategoryPreset {
   id: string;
@@ -168,6 +169,15 @@ export const NewNoteModal: React.FC<NewNoteModalProps> = ({
     }
   }, [open, initialTag, initialFolder, customTypes]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const allTypes = [...BUILTIN_NOTE_TYPES, ...customTypes];
@@ -256,6 +266,9 @@ export const NewNoteModal: React.FC<NewNoteModalProps> = ({
           <div className="flex items-center gap-2 font-semibold text-[15px]">
             <Sparkles size={16} className="text-blue-500" />
             <span>분류별 새 노트 만들기</span>
+            <kbd className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] text-[var(--text-muted)] font-mono font-normal">
+              {fmtShortcut('⌘⇧N')}
+            </kbd>
           </div>
           <button
             type="button"

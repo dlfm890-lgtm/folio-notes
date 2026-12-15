@@ -800,7 +800,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Plus size={14} />
             분류별 새 노트 만들기
           </span>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/15">종류/태그</span>
+          <kbd className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/15 font-mono">
+            {fmtShortcut('⌘⇧N')}
+          </kbd>
         </button>
 
         <button
