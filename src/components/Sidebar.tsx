@@ -33,6 +33,8 @@ import {
   Square,
   FolderInput,
   Tag,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { CloudStatus, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from '../types';
 import { THEME_PRESETS } from '../constants/presets';
@@ -158,6 +160,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [renamingFolderPath, setRenamingFolderPath] = useState<string | null>(null);
   const [renameFolderText, setRenameFolderText] = useState('');
   const [dragOverFolderPath, setDragOverFolderPath] = useState<string | null>(null);
+  const [draggedFolderPath, setDraggedFolderPath] = useState<string | null>(null);
+  const [folderOrderMap, setFolderOrderMap] = useState<Record<string, string[]>>(() => {
+    try {
+      const raw = localStorage.getItem('folio_folder_order_v1');
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  const saveFolderOrderMap = (next: Record<string, string[]>) => {
+    setFolderOrderMap(next);
+    try {
+      localStorage.setItem('folio_folder_order_v1', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
 
   const activePages = useMemo(() => pages.filter((p) => !p.isTrashed), [pages]);
   const trashedPages = useMemo(() => pages.filter((p) => p.isTrashed), [pages]);
@@ -245,13 +266,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
       if (f) ensureNode(f);
     }
 
-    const sortRec = (nodes: FolderTreeNode[]) => {
-      nodes.sort((a, b) => a.name.localeCompare(b.name));
-      nodes.forEach((n) => sortRec(n.children));
+    const sortRec = (nodes: FolderTreeNode[], parentKey: string) => {
+      const savedOrder = folderOrderMap[parentKey] || [];
+      nodes.sort((a, b) => {
+        const ia = savedOrder.indexOf(a.fullPath);
+        const ib = savedOrder.indexOf(b.fullPath);
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return a.name.localeCompare(b.name);
+      });
+      nodes.forEach((n) => sortRec(n.children, n.fullPath));
     };
-    sortRec(roots);
+    sortRec(roots, '__root__');
     return roots;
-  }, [folders]);
+  }, [folders, folderOrderMap]);
+
+  const getParentFolderKey = (fullPath: string) => {
+    const idx = fullPath.lastIndexOf('/');
+    return idx === -1 ? '__root__' : fullPath.slice(0, idx);
+  };
+
+  const getSortedSiblingPaths = (parentKey: string): string[] => {
+    const findSiblings = (nodes: FolderTreeNode[]): FolderTreeNode[] | null => {
+      if (parentKey === '__root__') return nodes;
+      for (const n of nodes) {
+        if (n.fullPath === parentKey) return n.children;
+        const deeper = findSiblings(n.children);
+        if (deeper) return deeper;
+      }
+      return null;
+    };
+    return (findSiblings(folderTree) || []).map((n) => n.fullPath);
+  };
+
+  const moveFolderOrder = (fullPath: string, direction: 'up' | 'down') => {
+    const parentKey = getParentFolderKey(fullPath);
+    const siblings = getSortedSiblingPaths(parentKey);
+    const idx = siblings.indexOf(fullPath);
+    if (idx === -1) return;
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= siblings.length) return;
+    const next = [...siblings];
+    [next[idx], next[swapIdx]] = [next[swapIdx], next[idx]];
+    saveFolderOrderMap({ ...folderOrderMap, [parentKey]: next });
+  };
+
+  const reorderFolderByDrop = (sourcePath: string, targetPath: string) => {
+    if (!sourcePath || !targetPath || sourcePath === targetPath) return;
+    const srcParent = getParentFolderKey(sourcePath);
+    const tgtParent = getParentFolderKey(targetPath);
+    if (srcParent !== tgtParent) return;
+    const siblings = getSortedSiblingPaths(srcParent);
+    const fromIdx = siblings.indexOf(sourcePath);
+    const toIdx = siblings.indexOf(targetPath);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const next = [...siblings];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    saveFolderOrderMap({ ...folderOrderMap, [srcParent]: next });
+  };
 
   const submitNewFolder = (parentPath: string) => {
     const clean = newFolderName.trim().replace(/^\/+|\/+$/g, '');
@@ -280,8 +354,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return (
         <div key={node.fullPath}>
           <div
+            draggable={renamingFolderPath !== node.fullPath}
+            onDragStart={(e) => {
+              e.stopPropagation();
+              setDraggedFolderPath(node.fullPath);
+              e.dataTransfer.setData('application/x-folio-folder', node.fullPath);
+              e.dataTransfer.effectAllowed = 'move';
+            }}
+            onDragEnd={() => {
+              setDraggedFolderPath(null);
+              setDragOverFolderPath(null);
+            }}
             onDragOver={(e) => {
-              if (draggedId) {
+              if (draggedId || (draggedFolderPath && draggedFolderPath !== node.fullPath && getParentFolderKey(draggedFolderPath) === getParentFolderKey(node.fullPath))) {
                 e.preventDefault();
                 setDragOverFolderPath(node.fullPath);
               }
@@ -290,6 +375,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               if (dragOverFolderPath === node.fullPath) setDragOverFolderPath(null);
             }}
             onDrop={(e) => {
+              if (draggedFolderPath && draggedFolderPath !== node.fullPath) {
+                e.preventDefault();
+                e.stopPropagation();
+                reorderFolderByDrop(draggedFolderPath, node.fullPath);
+                setDraggedFolderPath(null);
+                setDragOverFolderPath(null);
+                return;
+              }
               if (draggedId) {
                 e.preventDefault();
                 onMovePageToFolder(draggedId, node.fullPath);
@@ -385,7 +478,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     return;
                   }
                   const rect = e.currentTarget.getBoundingClientRect();
-                  const menuHeight = 230;
+                  const menuHeight = 290;
                   const top =
                     rect.bottom + menuHeight > window.innerHeight - 12
                       ? Math.max(12, rect.top - menuHeight)
@@ -1547,6 +1640,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Database size={13} />
               새 데이터베이스
             </button>
+            <button
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+              onClick={() => {
+                moveFolderOrder(folderMenuState.path, 'up');
+                setFolderMenuState(null);
+              }}
+            >
+              <ArrowUp size={13} />
+              위로 이동 (앞으로)
+            </button>
+            <button
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
+              onClick={() => {
+                moveFolderOrder(folderMenuState.path, 'down');
+                setFolderMenuState(null);
+              }}
+            >
+              <ArrowDown size={13} />
+              아래로 이동 (뒤로)
+            </button>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
             <button
               className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-[var(--bg-hover)]"
               onClick={() => {
