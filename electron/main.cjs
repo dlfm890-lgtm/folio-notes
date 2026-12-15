@@ -2693,6 +2693,10 @@ function ensureExternalMcpScript() {
   return srcPath;
 }
 
+function getNodeBinaryPath() {
+  return findBinary('node') || 'node';
+}
+
 function getAgentBridgeStatusPayload() {
   const port = bridgeRunningPort || config.bridge?.port || 43120;
   return {
@@ -2702,6 +2706,7 @@ function getAgentBridgeStatusPayload() {
     baseUrl: `http://127.0.0.1:${port}`,
     token: config.bridge?.token || '',
     mcpScriptPath: ensureExternalMcpScript(),
+    nodePath: getNodeBinaryPath(),
     vaultPath: config.vaultPath,
   };
 }
@@ -2967,4 +2972,196 @@ ipcMain.handle('schedule:exportICS', async () => {
   if (result.canceled || !result.filePath) return false;
   fs.writeFileSync(result.filePath, ics, 'utf-8');
   return result.filePath;
+});
+
+
+// ================= 1-CLICK EXTERNAL AGENT MCP AUTO-CONNECT =================
+
+function getExternalAgentDefs() {
+  const home = os.homedir();
+  const isWin = process.platform === 'win32';
+  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+
+  const claudeConfigPath = isWin
+    ? path.join(appData, 'Claude', 'claude_desktop_config.json')
+    : path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+
+  return [
+    {
+      id: 'antigravity',
+      name: 'Antigravity',
+      format: 'json',
+      configPath: path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
+      detectPaths: [path.join(home, '.gemini', 'antigravity'), path.join(home, '.gemini')],
+    },
+    {
+      id: 'codex',
+      name: 'Codex',
+      format: 'toml',
+      configPath: path.join(home, '.codex', 'config.toml'),
+      detectPaths: [path.join(home, '.codex')],
+    },
+    {
+      id: 'claude',
+      name: 'Claude Desktop',
+      format: 'json',
+      configPath: claudeConfigPath,
+      detectPaths: [path.dirname(claudeConfigPath)],
+    },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      format: 'json',
+      configPath: path.join(home, '.cursor', 'mcp.json'),
+      detectPaths: [
+        path.join(home, '.cursor'),
+        isWin
+          ? path.join(appData, 'Cursor')
+          : path.join(home, 'Library', 'Application Support', 'Cursor'),
+      ],
+    },
+  ];
+}
+
+function isAgentConnected(def) {
+  try {
+    if (!fs.existsSync(def.configPath)) return false;
+    const raw = fs.readFileSync(def.configPath, 'utf-8');
+    if (def.format === 'toml') {
+      return /\[mcp_servers\.folio\]/.test(raw);
+    }
+    const parsed = JSON.parse(raw);
+    return Boolean(parsed?.mcpServers?.folio);
+  } catch {
+    return false;
+  }
+}
+
+function listExternalAgentsStatus() {
+  return getExternalAgentDefs().map((def) => ({
+    id: def.id,
+    name: def.name,
+    configPath: def.configPath,
+    detected: def.detectPaths.some((p) => fs.existsSync(p)),
+    connected: isAgentConnected(def),
+  }));
+}
+
+function connectAgentConfig(def, bridgeInfo) {
+  fs.mkdirSync(path.dirname(def.configPath), { recursive: true });
+  const nodeBin = bridgeInfo.nodePath || getNodeBinaryPath();
+
+  if (def.format === 'toml') {
+    let toml = fs.existsSync(def.configPath) ? fs.readFileSync(def.configPath, 'utf-8') : '';
+    toml = toml.replace(/\r?\n?\[mcp_servers\.folio\][\s\S]*?(?=\r?\n\[|$)/g, '');
+    toml = toml.replace(/\r?\n?\[mcp_servers\.folio\.env\][\s\S]*?(?=\r?\n\[|$)/g, '');
+    const block = [
+      '',
+      '[mcp_servers.folio]',
+      `command = ${JSON.stringify(nodeBin)}`,
+      `args = [${JSON.stringify(bridgeInfo.mcpScriptPath)}]`,
+      '',
+      '[mcp_servers.folio.env]',
+      `FOLIO_BRIDGE_URL = ${JSON.stringify(bridgeInfo.baseUrl)}`,
+      `FOLIO_BRIDGE_TOKEN = ${JSON.stringify(bridgeInfo.token)}`,
+      '',
+    ].join('\n');
+    fs.writeFileSync(def.configPath, `${toml.trimEnd()}\n${block}`, 'utf-8');
+    return;
+  }
+
+  let parsed = {};
+  if (fs.existsSync(def.configPath)) {
+    try {
+      parsed = JSON.parse(fs.readFileSync(def.configPath, 'utf-8'));
+    } catch {
+      parsed = {};
+    }
+  }
+  parsed.mcpServers = parsed.mcpServers || {};
+  parsed.mcpServers.folio = {
+    command: nodeBin,
+    args: [bridgeInfo.mcpScriptPath],
+    env: {
+      FOLIO_BRIDGE_URL: bridgeInfo.baseUrl,
+      FOLIO_BRIDGE_TOKEN: bridgeInfo.token,
+    },
+  };
+  fs.writeFileSync(def.configPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8');
+}
+
+function disconnectAgentConfig(def) {
+  if (!fs.existsSync(def.configPath)) return;
+  if (def.format === 'toml') {
+    let toml = fs.readFileSync(def.configPath, 'utf-8');
+    toml = toml.replace(/\r?\n?\[mcp_servers\.folio\][\s\S]*?(?=\r?\n\[|$)/g, '');
+    toml = toml.replace(/\r?\n?\[mcp_servers\.folio\.env\][\s\S]*?(?=\r?\n\[|$)/g, '');
+    fs.writeFileSync(def.configPath, `${toml.trimEnd()}\n`, 'utf-8');
+    return;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(def.configPath, 'utf-8'));
+    if (parsed?.mcpServers?.folio) {
+      delete parsed.mcpServers.folio;
+      fs.writeFileSync(def.configPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8');
+    }
+  } catch {
+    // ignore malformed json
+  }
+}
+
+async function ensureBridgeRunningForConnect() {
+  if (!config.bridge?.enabled || !bridgeServer || !bridgeServer.listening) {
+    config.bridge = {
+      ...(config.bridge || {}),
+      enabled: true,
+      port: Number(config.bridge?.port) || 43120,
+      token: config.bridge?.token || generateBridgeToken(),
+    };
+    saveConfig();
+    startAgentBridgeServer();
+    await new Promise((r) => setTimeout(r, 140));
+  }
+  return getAgentBridgeStatusPayload();
+}
+
+ipcMain.handle('bridge:getAgents', () => listExternalAgentsStatus());
+
+ipcMain.handle('bridge:connectAgent', async (_e, { agentId }) => {
+  const def = getExternalAgentDefs().find((d) => d.id === agentId);
+  if (!def) throw new Error('지원하지 않는 에이전트입니다.');
+  const bridgeStatus = await ensureBridgeRunningForConnect();
+  connectAgentConfig(def, bridgeStatus);
+  return {
+    bridgeStatus,
+    agents: listExternalAgentsStatus(),
+    connectedName: def.name,
+  };
+});
+
+ipcMain.handle('bridge:disconnectAgent', (_e, { agentId }) => {
+  const def = getExternalAgentDefs().find((d) => d.id === agentId);
+  if (!def) throw new Error('지원하지 않는 에이전트입니다.');
+  disconnectAgentConfig(def);
+  return {
+    agents: listExternalAgentsStatus(),
+    disconnectedName: def.name,
+  };
+});
+
+ipcMain.handle('bridge:connectAllDetected', async () => {
+  const bridgeStatus = await ensureBridgeRunningForConnect();
+  const defs = getExternalAgentDefs();
+  const connectedNames = [];
+  for (const def of defs) {
+    if (def.detectPaths.some((p) => fs.existsSync(p))) {
+      connectAgentConfig(def, bridgeStatus);
+      connectedNames.push(def.name);
+    }
+  }
+  return {
+    bridgeStatus,
+    agents: listExternalAgentsStatus(),
+    connectedNames,
+  };
 });

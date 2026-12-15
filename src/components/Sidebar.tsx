@@ -994,9 +994,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Bot size={14} className="text-violet-500" />
             에이전트 · 캘린더 연동
           </span>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 font-medium">
-            MCP
-          </span>
+          <kbd className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 font-mono font-medium">
+            {fmtShortcut('⌘⇧A')}
+          </kbd>
         </button>
 
         <button

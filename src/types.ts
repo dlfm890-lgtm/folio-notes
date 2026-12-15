@@ -136,7 +136,16 @@ export interface AgentBridgeStatus {
   baseUrl: string;
   token: string;
   mcpScriptPath: string;
+  nodePath?: string;
   vaultPath: string;
+}
+
+export interface ExternalAgentStatus {
+  id: 'antigravity' | 'codex' | 'claude' | 'cursor';
+  name: string;
+  configPath: string;
+  detected: boolean;
+  connected: boolean;
 }
 
 export type AIProvider = 'gemini' | 'codex' | 'claude';
@@ -301,6 +310,21 @@ export interface FolioBridge {
   checkForUpdates: () => Promise<UpdateCheckResult>;
   getAgentBridgeStatus: () => Promise<AgentBridgeStatus>;
   setAgentBridgeEnabled: (enabled: boolean) => Promise<AgentBridgeStatus>;
+  getExternalAgents: () => Promise<ExternalAgentStatus[]>;
+  connectExternalAgent: (agentId: string) => Promise<{
+    bridgeStatus: AgentBridgeStatus;
+    agents: ExternalAgentStatus[];
+    connectedName: string;
+  }>;
+  disconnectExternalAgent: (agentId: string) => Promise<{
+    agents: ExternalAgentStatus[];
+    disconnectedName: string;
+  }>;
+  connectAllExternalAgents: () => Promise<{
+    bridgeStatus: AgentBridgeStatus;
+    agents: ExternalAgentStatus[];
+    connectedNames: string[];
+  }>;
   exportScheduleICS: () => Promise<string | false>;
   listHistory: (pageId: string) => Promise<HistorySnapshot[]>;
   saveHistoryNow: (page: PageDoc) => Promise<boolean>;

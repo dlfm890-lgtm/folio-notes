@@ -4,6 +4,7 @@ import {
   AIRunResult,
   AISettings,
   CloudStatus,
+  ExternalAgentStatus,
   HistorySnapshot,
   PageDoc,
   ThemeMode,
@@ -664,6 +665,34 @@ export const storage = {
       return window.folio.setAgentBridgeEnabled(enabled);
     }
     throw new Error('로컬 에이전트 브릿지는 데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async getExternalAgents(): Promise<ExternalAgentStatus[]> {
+    if (window.folio?.getExternalAgents) {
+      return window.folio.getExternalAgents();
+    }
+    return [];
+  },
+
+  async connectExternalAgent(agentId: string) {
+    if (window.folio?.connectExternalAgent) {
+      return window.folio.connectExternalAgent(agentId);
+    }
+    throw new Error('원클릭 자동 연결은 데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async disconnectExternalAgent(agentId: string) {
+    if (window.folio?.disconnectExternalAgent) {
+      return window.folio.disconnectExternalAgent(agentId);
+    }
+    throw new Error('데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async connectAllExternalAgents() {
+    if (window.folio?.connectAllExternalAgents) {
+      return window.folio.connectAllExternalAgents();
+    }
+    throw new Error('원클릭 자동 연결은 데스크톱 앱에서 사용할 수 있습니다.');
   },
 
   async exportScheduleICS(): Promise<string | false> {

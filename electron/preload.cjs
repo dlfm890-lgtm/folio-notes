@@ -41,6 +41,10 @@ contextBridge.exposeInMainWorld('folio', {
   checkForUpdates: () => ipcRenderer.invoke('app:checkUpdate'),
   getAgentBridgeStatus: () => ipcRenderer.invoke('bridge:getStatus'),
   setAgentBridgeEnabled: (enabled) => ipcRenderer.invoke('bridge:setEnabled', enabled),
+  getExternalAgents: () => ipcRenderer.invoke('bridge:getAgents'),
+  connectExternalAgent: (agentId) => ipcRenderer.invoke('bridge:connectAgent', { agentId }),
+  disconnectExternalAgent: (agentId) => ipcRenderer.invoke('bridge:disconnectAgent', { agentId }),
+  connectAllExternalAgents: () => ipcRenderer.invoke('bridge:connectAllDetected'),
   exportScheduleICS: () => ipcRenderer.invoke('schedule:exportICS'),
   onVaultChanged: (callback) => {
     const listener = () => callback();

@@ -10,9 +10,13 @@ import {
   Terminal,
   ShieldCheck,
   Sparkles,
+  Zap,
+  Unlink,
+  Loader2,
 } from 'lucide-react';
-import { AgentBridgeStatus, PageDoc } from '../types';
+import { AgentBridgeStatus, ExternalAgentStatus, PageDoc } from '../types';
 import { storage } from '../utils/storage';
+import { fmtShortcut } from '../utils/platform';
 
 interface AgentBridgeModalProps {
   open: boolean;
@@ -28,13 +32,64 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
   onToast,
 }) => {
   const [status, setStatus] = useState<AgentBridgeStatus | null>(null);
+  const [agents, setAgents] = useState<ExternalAgentStatus[]>([]);
   const [toggling, setToggling] = useState(false);
+  const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     storage.getAgentBridgeStatus().then(setStatus).catch(() => {});
+    storage.getExternalAgents().then(setAgents).catch(() => {});
   }, [open]);
+
+  const handleConnectAgent = async (agentId: string) => {
+    if (busyAgentId) return;
+    setBusyAgentId(agentId);
+    try {
+      const res = await storage.connectExternalAgent(agentId);
+      setStatus(res.bridgeStatus);
+      setAgents(res.agents);
+      onToast(`${res.connectedName}에 자동 연결 완료! 해당 앱을 재시작하면 바로 동작합니다.`);
+    } catch (err: any) {
+      onToast(err?.message || '자동 연결에 실패했습니다.');
+    } finally {
+      setBusyAgentId(null);
+    }
+  };
+
+  const handleDisconnectAgent = async (agentId: string) => {
+    if (busyAgentId) return;
+    setBusyAgentId(agentId);
+    try {
+      const res = await storage.disconnectExternalAgent(agentId);
+      setAgents(res.agents);
+      onToast(`${res.disconnectedName} 연결이 해제되었습니다.`);
+    } catch (err: any) {
+      onToast(err?.message || '연결 해제에 실패했습니다.');
+    } finally {
+      setBusyAgentId(null);
+    }
+  };
+
+  const handleConnectAll = async () => {
+    if (busyAgentId) return;
+    setBusyAgentId('all');
+    try {
+      const res = await storage.connectAllExternalAgents();
+      setStatus(res.bridgeStatus);
+      setAgents(res.agents);
+      if (res.connectedNames.length > 0) {
+        onToast(`${res.connectedNames.join(', ')} 자동 연결 완료! 앱 재시작 후 바로 사용 가능합니다.`);
+      } else {
+        onToast('감지된 외부 에이전트가 없습니다. 아래에서 개별 연결을 눌러 주세요.');
+      }
+    } catch (err: any) {
+      onToast(err?.message || '전체 연결에 실패했습니다.');
+    } finally {
+      setBusyAgentId(null);
+    }
+  };
 
   const upcomingSchedules = useMemo(() => {
     return pages
@@ -92,7 +147,7 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
         {
           mcpServers: {
             folio: {
-              command: 'node',
+              command: status.nodePath || 'node',
               args: [status.mcpScriptPath],
               env: {
                 FOLIO_BRIDGE_URL: status.baseUrl,
@@ -128,6 +183,9 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
           <div className="flex items-center gap-2 font-semibold text-[15px]">
             <Bot size={17} className="text-violet-500" />
             <span>외부 AI 에이전트 · 일정 캘린더 연동</span>
+            <kbd className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-active)] text-[var(--text-muted)] font-mono font-normal">
+              {fmtShortcut('⌘⇧A')}
+            </kbd>
           </div>
           <button
             type="button"
@@ -140,6 +198,103 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5 text-[13px] leading-relaxed">
+          {/* 0. 1-Click Auto-Connect External AI Agents */}
+          <div className="p-4 rounded-xl border border-violet-500/30 bg-violet-500/5 space-y-3">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <div className="font-semibold text-[14px] flex items-center gap-1.5">
+                  <Zap size={15} className="text-violet-500" />
+                  <span>원클릭 자동 연결 (복사·붙여넣기 불필요)</span>
+                </div>
+                <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
+                  버튼만 누르면 로컬 브릿지를 자동으로 켜고, 각 AI 에이전트의 MCP 설정 파일에 Folio를 바로 등록합니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(busyAgentId)}
+                onClick={handleConnectAll}
+                className="px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[12px] font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+              >
+                {busyAgentId === 'all' ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Zap size={13} />
+                )}
+                감지된 에이전트 전체 연결
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {agents.map((ag) => (
+                <div
+                  key={ag.id}
+                  className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                    ag.connected
+                      ? 'border-emerald-500/40 bg-emerald-500/5'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-primary)]'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-[12.5px] flex items-center gap-1.5">
+                      <span>{ag.name}</span>
+                      {ag.connected ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold">
+                          연결됨
+                        </span>
+                      ) : ag.detected ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400">
+                          설치 감지
+                        </span>
+                      ) : (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--bg-active)] text-[var(--text-muted)]">
+                          미감지
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="text-[10.5px] font-mono text-[var(--text-muted)] truncate mt-0.5"
+                      title={ag.configPath}
+                    >
+                      {ag.configPath}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAgentId)}
+                      onClick={() => handleConnectAgent(ag.id)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium ${
+                        ag.connected
+                          ? 'bg-[var(--bg-active)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]'
+                          : 'bg-violet-600 hover:bg-violet-700 text-white'
+                      }`}
+                    >
+                      {busyAgentId === ag.id ? (
+                        <Loader2 size={12} className="animate-spin" />
+                      ) : ag.connected ? (
+                        '재연결'
+                      ) : (
+                        '자동 연결'
+                      )}
+                    </button>
+                    {ag.connected && (
+                      <button
+                        type="button"
+                        disabled={Boolean(busyAgentId)}
+                        onClick={() => handleDisconnectAgent(ag.id)}
+                        className="p-1.5 rounded-lg hover:bg-rose-500/15 text-[var(--text-muted)] hover:text-rose-500"
+                        title="연결 해제"
+                      >
+                        <Unlink size={13} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* 1. Local Agent Bridge Toggle */}
           <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50 space-y-3">
             <div className="flex items-start justify-between gap-3">
