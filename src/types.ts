@@ -244,6 +244,24 @@ export interface HistorySnapshot {
   content: string;
 }
 
+export interface GitCommitItem {
+  hash: string;
+  parents: string[];
+  shortHash: string;
+  author: string;
+  date: string;
+  refs: string[];
+  subject: string;
+}
+
+export interface GitHistoryResult {
+  isGitRepo: boolean;
+  currentBranch: string;
+  branches: string[];
+  relPath?: string;
+  commits: GitCommitItem[];
+}
+
 export interface FolioBridge {
   isElectron: boolean;
   platform?: string;
@@ -353,6 +371,11 @@ export interface FolioBridge {
   exportScheduleICS: () => Promise<string | false>;
   listHistory: (pageId: string) => Promise<HistorySnapshot[]>;
   saveHistoryNow: (page: PageDoc) => Promise<boolean>;
+  listGitHistory: (pageId: string) => Promise<GitHistoryResult>;
+  readGitCommit: (payload: {
+    pageId: string;
+    commitHash: string;
+  }) => Promise<{ commitHash: string; title: string; content: string; raw: string }>;
   exportPDF: (payload: { title: string }) => Promise<string | false>;
   onVaultChanged?: (callback: () => void) => () => void;
   onOpenQuickCapture?: (callback: () => void) => () => void;

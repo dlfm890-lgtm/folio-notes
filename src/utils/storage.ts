@@ -660,6 +660,20 @@ export const storage = {
     return false;
   },
 
+  async listGitHistory(pageId: string) {
+    if (window.folio?.listGitHistory) {
+      return window.folio.listGitHistory(pageId);
+    }
+    return { isGitRepo: false, currentBranch: '', branches: [], commits: [] };
+  },
+
+  async readGitCommit(pageId: string, commitHash: string) {
+    if (window.folio?.readGitCommit) {
+      return window.folio.readGitCommit({ pageId, commitHash });
+    }
+    throw new Error('데스크톱 앱에서만 Git 커밋 내용을 조회할 수 있습니다.');
+  },
+
   async exportPDF(title: string): Promise<string | false> {
     if (window.folio) {
       return window.folio.exportPDF({ title });

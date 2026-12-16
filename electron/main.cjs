@@ -21,6 +21,25 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { pathToFileURL } = require('url');
 const matter = require('gray-matter');
+const {
+  isPathInsideVault,
+  serializeConfigSecurely,
+  deserializeSecretsSecurely,
+  installProductionCSP,
+} = require('./modules/security.cjs');
+const {
+  connectAgentConfigSafe,
+  disconnectAgentConfigSafe,
+} = require('./modules/agentConfig.cjs');
+const {
+  extractHwpxMarkdown,
+  extractDocxMarkdown,
+  extractPdfMarkdown,
+} = require('./modules/docImport.cjs');
+const {
+  listGitCommitsForFile,
+  readFileAtGitCommit,
+} = require('./modules/gitHistory.cjs');
 
 const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production' && !!process.env.VITE_DEV_SERVER_URL;
 
@@ -143,16 +162,20 @@ function generateBridgeToken() {
 
 function loadConfig() {
   const defaultVault = path.join(app.getPath('documents'), 'FolioVault');
+  let needsSecureMigrationSave = false;
   try {
     const cfgPath = getConfigPath();
     if (fs.existsSync(cfgPath)) {
       const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      const { aiSecrets, bridgeToken, migratedFromPlaintext } = deserializeSecretsSecurely(parsed);
+      needsSecureMigrationSave = migratedFromPlaintext;
       config = {
         vaultPath: parsed.vaultPath || defaultVault,
         theme: parsed.theme || 'system',
         ai: {
           ...DEFAULT_AI_CONFIG,
           ...(parsed.ai || {}),
+          ...aiSecrets,
         },
         cloud: {
           gitRemote: parsed.cloud?.gitRemote || '',
@@ -162,7 +185,7 @@ function loadConfig() {
         bridge: {
           enabled: Boolean(parsed.bridge?.enabled),
           port: Number(parsed.bridge?.port) || 43120,
-          token: parsed.bridge?.token || generateBridgeToken(),
+          token: bridgeToken || generateBridgeToken(),
         },
         windowBounds: {
           width: Math.max(880, Number(parsed.windowBounds?.width) || 1380),
@@ -189,6 +212,9 @@ function loadConfig() {
     };
   }
   ensureVaultStructure(config.vaultPath);
+  if (needsSecureMigrationSave) {
+    saveConfig();
+  }
   return config;
 }
 
@@ -196,7 +222,11 @@ function saveConfig() {
   try {
     const cfgPath = getConfigPath();
     fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
-    fs.writeFileSync(cfgPath, JSON.stringify(config, null, 2), 'utf-8');
+    const securePayload = serializeConfigSecurely(config);
+    fs.writeFileSync(cfgPath, JSON.stringify(securePayload, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
   } catch (err) {
     console.error('Failed to save config:', err);
   }
@@ -1057,10 +1087,14 @@ function savePageToDisk(page) {
 
   fs.mkdirSync(targetDir, { recursive: true });
 
-  const existingPath =
-    page.filePath && fs.existsSync(page.filePath)
-      ? page.filePath
+  // Security: NEVER trust renderer-supplied filePath outside vaultPath (prevents Path Traversal)
+  const verifiedExisting =
+    page.filePath &&
+    isPathInsideVault(page.filePath, config.vaultPath) &&
+    fs.existsSync(page.filePath)
+      ? path.resolve(page.filePath)
       : findFileById(page.id);
+  const existingPath = verifiedExisting;
 
   const safeBase = sanitizeFilename(page.title);
   let targetPath = existingPath;
@@ -1107,10 +1141,19 @@ function savePageToDisk(page) {
     }
   }
 
+  if (!isPathInsideVault(targetPath, config.vaultPath)) {
+    throw new Error('보안 오류: 보관함 외부 경로에는 저장할 수 없습니다.');
+  }
+
   writeMarkdownFile(targetPath, frontmatter, page.content || '');
   savePageSnapshot(page, false);
 
-  if (existingPath && existingPath !== targetPath && fs.existsSync(existingPath)) {
+  if (
+    existingPath &&
+    existingPath !== targetPath &&
+    isPathInsideVault(existingPath, config.vaultPath) &&
+    fs.existsSync(existingPath)
+  ) {
     try {
       fs.unlinkSync(existingPath);
     } catch (err) {
@@ -1611,7 +1654,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       plugins: true,
     },
   });
@@ -1672,6 +1715,10 @@ app.whenReady().then(() => {
     nativeTheme.themeSource = 'system';
   } else {
     nativeTheme.themeSource = DARK_THEME_IDS.has(config.theme) ? 'dark' : 'light';
+  }
+
+  if (!isDev) {
+    installProductionCSP(session.defaultSession);
   }
 
   // Allow microphone permission for voice dictation inside Electron
@@ -1946,14 +1993,17 @@ ipcMain.handle('vault:deleteFolder', (_e, relativePath) => {
   if (path.resolve(fullPath) === path.resolve(config.vaultPath)) {
     throw new Error('루트 보관함 폴더는 삭제할 수 없습니다.');
   }
-  // Move any .md files inside the folder (recursively) into .trash before removing directory
+  // Move .md files to .trash AND preserve all non-.md files (images/PDFs/attachments) in .trash/_deleted_files/
   const trashDir = path.join(config.vaultPath, '.trash');
+  const folderStamp = `${Date.now()}_${sanitizeFilename(path.basename(fullPath))}`;
+  const filesTrashBase = path.join(trashDir, '_deleted_files', folderStamp);
   fs.mkdirSync(trashDir, { recursive: true });
-  const moveMarkdownToTrash = (dir) => {
+  const moveAllToTrash = (dir, relSub = '') => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const p = path.join(dir, entry.name);
+      const nextRel = relSub ? path.join(relSub, entry.name) : entry.name;
       if (entry.isDirectory()) {
-        moveMarkdownToTrash(p);
+        moveAllToTrash(p, nextRel);
       } else if (entry.isFile() && entry.name.endsWith('.md')) {
         try {
           const dest = uniqueFilePath(trashDir, path.basename(entry.name, '.md'));
@@ -1962,11 +2012,20 @@ ipcMain.handle('vault:deleteFolder', (_e, relativePath) => {
         } catch (err) {
           console.error('Failed to move md to trash:', err);
         }
+      } else if (entry.isFile()) {
+        try {
+          const destFile = path.join(filesTrashBase, nextRel);
+          fs.mkdirSync(path.dirname(destFile), { recursive: true });
+          fs.copyFileSync(p, destFile);
+          fs.unlinkSync(p);
+        } catch (err) {
+          console.error('Failed to preserve non-md file in trash:', err);
+        }
       }
     }
   };
   lastSelfWriteAt = Date.now();
-  moveMarkdownToTrash(fullPath);
+  moveAllToTrash(fullPath);
   fs.rmSync(fullPath, { recursive: true, force: true });
   return { folders: listAllFolders(), pages: listAllPages() };
 });
@@ -2575,6 +2634,16 @@ ipcMain.handle('history:list', (_e, pageId) => {
 ipcMain.handle('history:saveNow', (_e, page) => {
   savePageSnapshot(page, true);
   return true;
+});
+
+ipcMain.handle('history:listGit', async (_e, pageId) => {
+  const filePath = findFileById(pageId);
+  return listGitCommitsForFile(config.vaultPath, filePath);
+});
+
+ipcMain.handle('history:readGitCommit', async (_e, { pageId, commitHash }) => {
+  const filePath = findFileById(pageId);
+  return readFileAtGitCommit(config.vaultPath, filePath, commitHash);
 });
 
 ipcMain.handle('vault:exportPDF', async (_e, { title }) => {
@@ -3406,66 +3475,11 @@ function listExternalAgentsStatus() {
 }
 
 function connectAgentConfig(def, bridgeInfo) {
-  fs.mkdirSync(path.dirname(def.configPath), { recursive: true });
-  const nodeBin = bridgeInfo.nodePath || getNodeBinaryPath();
-
-  if (def.format === 'toml') {
-    let toml = fs.existsSync(def.configPath) ? fs.readFileSync(def.configPath, 'utf-8') : '';
-    toml = toml.replace(/\r?\n?\[mcp_servers\.folio\][\s\S]*?(?=\r?\n\[|$)/g, '');
-    toml = toml.replace(/\r?\n?\[mcp_servers\.folio\.env\][\s\S]*?(?=\r?\n\[|$)/g, '');
-    const block = [
-      '',
-      '[mcp_servers.folio]',
-      `command = ${JSON.stringify(nodeBin)}`,
-      `args = [${JSON.stringify(bridgeInfo.mcpScriptPath)}]`,
-      '',
-      '[mcp_servers.folio.env]',
-      `FOLIO_BRIDGE_URL = ${JSON.stringify(bridgeInfo.baseUrl)}`,
-      `FOLIO_BRIDGE_TOKEN = ${JSON.stringify(bridgeInfo.token)}`,
-      '',
-    ].join('\n');
-    fs.writeFileSync(def.configPath, `${toml.trimEnd()}\n${block}`, 'utf-8');
-    return;
-  }
-
-  let parsed = {};
-  if (fs.existsSync(def.configPath)) {
-    try {
-      parsed = JSON.parse(fs.readFileSync(def.configPath, 'utf-8'));
-    } catch {
-      parsed = {};
-    }
-  }
-  parsed.mcpServers = parsed.mcpServers || {};
-  parsed.mcpServers.folio = {
-    command: nodeBin,
-    args: [bridgeInfo.mcpScriptPath],
-    env: {
-      FOLIO_BRIDGE_URL: bridgeInfo.baseUrl,
-      FOLIO_BRIDGE_TOKEN: bridgeInfo.token,
-    },
-  };
-  fs.writeFileSync(def.configPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8');
+  return connectAgentConfigSafe(def, bridgeInfo, getNodeBinaryPath);
 }
 
 function disconnectAgentConfig(def) {
-  if (!fs.existsSync(def.configPath)) return;
-  if (def.format === 'toml') {
-    let toml = fs.readFileSync(def.configPath, 'utf-8');
-    toml = toml.replace(/\r?\n?\[mcp_servers\.folio\][\s\S]*?(?=\r?\n\[|$)/g, '');
-    toml = toml.replace(/\r?\n?\[mcp_servers\.folio\.env\][\s\S]*?(?=\r?\n\[|$)/g, '');
-    fs.writeFileSync(def.configPath, `${toml.trimEnd()}\n`, 'utf-8');
-    return;
-  }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(def.configPath, 'utf-8'));
-    if (parsed?.mcpServers?.folio) {
-      delete parsed.mcpServers.folio;
-      fs.writeFileSync(def.configPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8');
-    }
-  } catch {
-    // ignore malformed json
-  }
+  return disconnectAgentConfigSafe(def);
 }
 
 async function ensureBridgeRunningForConnect() {
@@ -3578,318 +3592,6 @@ ipcMain.handle('bridge:openShortcuts', async () => {
 
 // ================= DOCUMENT IMPORTER (.HWPX / .DOCX / .PDF) & DUE REMINDERS =================
 
-function unescapeXmlEntities(str) {
-  return String(str || '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)));
-}
-
-function sanitizeCellText(str) {
-  return String(str || '')
-    .replace(/\|/g, '\\|')
-    .replace(/\r?\n/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function buildMarkdownTable(rows) {
-  if (!rows || rows.length === 0) return '';
-  const colCount = Math.max(...rows.map((r) => r.length), 1);
-  if (colCount < 2) {
-    return rows.map((r) => r.join(' ')).filter(Boolean).join('\n\n');
-  }
-  const normalized = rows.map((r) => {
-    const padded = [...r];
-    while (padded.length < colCount) padded.push('');
-    return padded.map(sanitizeCellText);
-  });
-  const header = `| ${normalized[0].join(' | ')} |`;
-  const sep = `| ${normalized[0].map(() => '---').join(' | ')} |`;
-  const body = normalized.slice(1).map((r) => `| ${r.join(' | ')} |`);
-  return [header, sep, ...body].join('\n');
-}
-
-async function extractHwpxMarkdown(filePath, vaultPath) {
-  const JSZip = require('jszip');
-  const buf = fs.readFileSync(filePath);
-  const zip = await JSZip.loadAsync(buf);
-  const sectionNames = Object.keys(zip.files)
-    .filter((name) => /^Contents\/section\d+\.xml$/i.test(name))
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-
-  const extractParagraphText = (xmlChunk) => {
-    const normalized = xmlChunk
-      .replace(/<hp:lineBreak\s*\/>/gi, '\n')
-      .replace(/<hp:tab\b[^>]*\/>/gi, ' ');
-    const tMatches = normalized.match(/<hp:t[^>]*>([\s\S]*?)<\/hp:t>/g) || [];
-    return tMatches
-      .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
-      .join('')
-      .replace(/[ \t]{2,}/g, ' ')
-      .trim();
-  };
-
-  const blocks = [];
-  const footnotes = [];
-  const endnotes = [];
-  const memos = [];
-
-  for (const secName of sectionNames) {
-    let xml = await zip.files[secName].async('string');
-
-    // 1. Extract HWPX footnotes (<hp:footNote>), endnotes (<hp:endNote>), and memos (<hp:memo>)
-    //    Replace inline with [^N] so footnote text never breaks mid-sentence!
-    xml = xml.replace(/<hp:footNote\b[\s\S]*?<\/hp:footNote>/g, (fnXml) => {
-      const fnParas = fnXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [fnXml];
-      const text = fnParas.map((p) => extractParagraphText(p)).filter(Boolean).join(' ').trim();
-      if (!text) return '';
-      const num = footnotes.length + 1;
-      footnotes.push(`[^${num}]: ${text}`);
-      return `<hp:t>[^${num}]</hp:t>`;
-    });
-
-    xml = xml.replace(/<hp:endNote\b[\s\S]*?<\/hp:endNote>/g, (enXml) => {
-      const enParas = enXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [enXml];
-      const text = enParas.map((p) => extractParagraphText(p)).filter(Boolean).join(' ').trim();
-      if (!text) return '';
-      const num = endnotes.length + 1;
-      endnotes.push(`${num}. ${text}`);
-      return `<hp:t>[미주 ${num}]</hp:t>`;
-    });
-
-    xml = xml.replace(/<hp:memo\b[\s\S]*?<\/hp:memo>/g, (mXml) => {
-      const mParas = mXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [mXml];
-      const text = mParas.map((p) => extractParagraphText(p)).filter(Boolean).join(' ').trim();
-      if (text) memos.push(`- ${text}`);
-      return '';
-    });
-
-    const tableMap = new Map();
-    let tableIdx = 0;
-    const xmlWithTableTokens = xml.replace(/<hp:tbl\b[\s\S]*?<\/hp:tbl>/g, (tblXml) => {
-      const trMatches = tblXml.match(/<hp:tr\b[\s\S]*?<\/hp:tr>/g) || [];
-      const rows = [];
-      for (const trXml of trMatches) {
-        const tcMatches = trXml.match(/<hp:tc\b[\s\S]*?<\/hp:tc>/g) || [];
-        const rowCells = tcMatches.map((tcXml) => {
-          const cellParas = tcXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [tcXml];
-          return cellParas
-            .map((cp) => extractParagraphText(cp))
-            .filter(Boolean)
-            .join(' ');
-        });
-        if (rowCells.some(Boolean)) rows.push(rowCells);
-      }
-      const token = `@@FOLIO_HWPX_TABLE_${tableIdx++}@@`;
-      tableMap.set(token, buildMarkdownTable(rows));
-      return `<hp:p><hp:t>${token}</hp:t></hp:p>`;
-    });
-
-    const pMatches = xmlWithTableTokens.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [];
-    for (const pXml of pMatches) {
-      const line = extractParagraphText(pXml);
-      if (!line) continue;
-      if (tableMap.has(line)) {
-        const mdTbl = tableMap.get(line);
-        if (mdTbl) blocks.push(mdTbl);
-        continue;
-      }
-      blocks.push(line);
-    }
-  }
-
-  if (footnotes.length > 0) {
-    blocks.push('---', '## 각주 (Footnotes)', ...footnotes);
-  }
-  if (endnotes.length > 0) {
-    blocks.push('---', '## 미주 (Endnotes)', ...endnotes);
-  }
-  if (memos.length > 0) {
-    blocks.push('---', '## 메모 / 주석 (Comments)', ...memos);
-  }
-
-  // Extract embedded BinData images if any
-  if (vaultPath) {
-    const imgEntries = Object.keys(zip.files).filter((n) =>
-      /^BinData\/.+\.(png|jpg|jpeg|gif|webp)$/i.test(n)
-    );
-    for (const imgName of imgEntries.slice(0, 12)) {
-      try {
-        const imgBuf = await zip.files[imgName].async('nodebuffer');
-        const ext = path.extname(imgName).toLowerCase() || '.png';
-        const outName = `hwpx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${ext}`;
-        fs.writeFileSync(path.join(vaultPath, '_assets', outName), imgBuf);
-        blocks.push(`![${path.basename(imgName)}](_assets/${outName})`);
-      } catch {
-        // ignore single image extraction error
-      }
-    }
-  }
-
-  return blocks.join('\n\n');
-}
-
-async function extractDocxMarkdown(filePath, vaultPath) {
-  const JSZip = require('jszip');
-  const buf = fs.readFileSync(filePath);
-  const zip = await JSZip.loadAsync(buf);
-  const docEntry = zip.files['word/document.xml'];
-  if (!docEntry) return '';
-  const xml = await docEntry.async('string');
-
-  const parseDocxXmlToBlocks = (xmlStr) => {
-    const tableMap = new Map();
-    let tableIdx = 0;
-    const withTokens = xmlStr.replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/g, (tblXml) => {
-      const trMatches = tblXml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
-      const rows = [];
-      for (const trXml of trMatches) {
-        const tcMatches = trXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || [];
-        const rowCells = tcMatches.map((tcXml) => {
-          const cellParas = tcXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [tcXml];
-          return cellParas
-            .map((cp) => {
-              const tMatches = cp.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
-              return tMatches
-                .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
-                .join('')
-                .trim();
-            })
-            .filter(Boolean)
-            .join(' ');
-        });
-        if (rowCells.some(Boolean)) rows.push(rowCells);
-      }
-      const token = `@@FOLIO_DOCX_TABLE_${tableIdx++}@@`;
-      tableMap.set(token, buildMarkdownTable(rows));
-      return `<w:p><w:t>${token}</w:t></w:p>`;
-    });
-
-    const out = [];
-    const pMatches = withTokens.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
-    for (const pXml of pMatches) {
-      // Preserve inline footnote/endnote reference numbers as [^N]
-      const annotatedP = pXml
-        .replace(/<w:footnoteReference\b[^>]*w:id="(\d+)"[^>]*\/>/gi, '<w:t>[^$1]</w:t>')
-        .replace(/<w:endnoteReference\b[^>]*w:id="(\d+)"[^>]*\/>/gi, '<w:t>[미주 $1]</w:t>');
-      const tMatches = annotatedP.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
-      const text = tMatches
-        .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
-        .join('')
-        .trim();
-      if (!text) continue;
-      if (tableMap.has(text)) {
-        const mdTbl = tableMap.get(text);
-        if (mdTbl) out.push(mdTbl);
-        continue;
-      }
-      const styleMatch = pXml.match(/<w:pStyle\s+w:val="([^"]+)"/i);
-      const styleVal = (styleMatch?.[1] || '').toLowerCase();
-      const isList = /<w:numPr\b/.test(pXml);
-      if (styleVal.includes('heading1') || styleVal === '1' || styleVal === 'title') {
-        out.push(`# ${text}`);
-      } else if (styleVal.includes('heading2') || styleVal === '2') {
-        out.push(`## ${text}`);
-      } else if (styleVal.includes('heading3') || styleVal === '3') {
-        out.push(`### ${text}`);
-      } else if (isList) {
-        out.push(`- ${text}`);
-      } else {
-        out.push(text);
-      }
-    }
-    return out;
-  };
-
-  const blocks = parseDocxXmlToBlocks(xml);
-
-  // Extract Word footnotes (각주), endnotes (미주), and review comments (메모/주석)
-  const extractWordNotes = (noteXml, tagName, prefixFn) => {
-    const items = [];
-    const rx = new RegExp(`<w:${tagName}\\b([^>]*)>([\\s\\S]*?)<\\/w:${tagName}>`, 'gi');
-    let m;
-    while ((m = rx.exec(noteXml)) !== null) {
-      const attrs = m[1] || '';
-      const idMatch = attrs.match(/w:id="([^"]+)"/i);
-      const id = idMatch ? idMatch[1] : '';
-      if (id === '-1' || id === '0') continue; // skip Word separator notes
-      const authorMatch = attrs.match(/w:author="([^"]+)"/i);
-      const author = authorMatch ? unescapeXmlEntities(authorMatch[1]) : '';
-      const text = parseDocxXmlToBlocks(m[2]).join(' ').trim();
-      if (text) items.push(prefixFn(id, author, text));
-    }
-    return items;
-  };
-
-  const footnotesEntry = zip.files['word/footnotes.xml'];
-  if (footnotesEntry) {
-    try {
-      const fnXml = await footnotesEntry.async('string');
-      const fnItems = extractWordNotes(fnXml, 'footnote', (id, _a, t) => `[^${id || '?'}]: ${t}`);
-      if (fnItems.length > 0) {
-        blocks.push('---', '## 각주 (Footnotes)', ...fnItems);
-      }
-    } catch {
-      // ignore footnotes parse failure
-    }
-  }
-
-  const endnotesEntry = zip.files['word/endnotes.xml'];
-  if (endnotesEntry) {
-    try {
-      const enXml = await endnotesEntry.async('string');
-      const enItems = extractWordNotes(enXml, 'endnote', (id, _a, t) => `${id || '-'}. ${t}`);
-      if (enItems.length > 0) {
-        blocks.push('---', '## 미주 (Endnotes)', ...enItems);
-      }
-    } catch {
-      // ignore endnotes parse failure
-    }
-  }
-
-  const commentsEntry = zip.files['word/comments.xml'];
-  if (commentsEntry) {
-    try {
-      const cmXml = await commentsEntry.async('string');
-      const cmItems = extractWordNotes(
-        cmXml,
-        'comment',
-        (_id, author, t) => `- ${author ? `**${author}**: ` : ''}${t}`
-      );
-      if (cmItems.length > 0) {
-        blocks.push('---', '## 메모 / 주석 (Comments)', ...cmItems);
-      }
-    } catch {
-      // ignore comments parse failure
-    }
-  }
-
-  // Extract embedded media images
-  if (vaultPath) {
-    const imgEntries = Object.keys(zip.files).filter((n) =>
-      /^word\/media\/.+\.(png|jpg|jpeg|gif|webp)$/i.test(n)
-    );
-    for (const imgName of imgEntries.slice(0, 12)) {
-      try {
-        const imgBuf = await zip.files[imgName].async('nodebuffer');
-        const ext = path.extname(imgName).toLowerCase() || '.png';
-        const outName = `docx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${ext}`;
-        fs.writeFileSync(path.join(vaultPath, '_assets', outName), imgBuf);
-        blocks.push(`![${path.basename(imgName)}](_assets/${outName})`);
-      } catch {
-        // ignore single image extraction error
-      }
-    }
-  }
-
-  return blocks.join('\n\n');
-}
-
 async function extractPdfWithGeminiVision(filePath, fileName) {
   const apiKey = (config.ai?.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
@@ -3970,59 +3672,6 @@ async function polishImportedMarkdownWithAI({ rawMarkdown, ext, fileName }) {
     // graceful fallback to raw local extraction
   }
   return null;
-}
-
-async function extractPdfMarkdown(filePath) {
-  const pdfParse = require('pdf-parse');
-  const buf = fs.readFileSync(filePath);
-  const data = await pdfParse(buf);
-  const raw = String(data.text || '').replace(/\r\n/g, '\n');
-  const lines = raw.split('\n');
-  const blocks = [];
-  let currentPara = '';
-
-  const flushPara = () => {
-    const clean = currentPara.replace(/\s{2,}/g, ' ').trim();
-    if (clean) blocks.push(clean);
-    currentPara = '';
-  };
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    // Skip standalone page numbers
-    if (/^-?\s*\d{1,4}\s*-?$/.test(line)) {
-      flushPara();
-      continue;
-    }
-    if (!line) {
-      flushPara();
-      continue;
-    }
-    // Detect bullet points or numbered section headings
-    if (/^[•▪▸◦‣]\s*/.test(line)) {
-      flushPara();
-      blocks.push(`- ${line.replace(/^[•▪▸◦‣]\s*/, '').trim()}`);
-      continue;
-    }
-    if (/^(제\s*\d+\s*[장절편]|[IVX]+\.\s+|\d+\.\s+[가-힣A-Za-z]|Abstract|Introduction|Conclusion|References|서론|본론|결론|참고문헌)/i.test(line) && line.length < 70) {
-      flushPara();
-      blocks.push(`## ${line}`);
-      continue;
-    }
-    // Join soft line-breaks inside a paragraph cleanly
-    if (!currentPara) {
-      currentPara = line;
-    } else if (/[.!?다요음됨함:]$/.test(currentPara) && line.length > 25) {
-      flushPara();
-      currentPara = line;
-    } else if (currentPara.endsWith('-')) {
-      currentPara = currentPara.slice(0, -1) + line;
-    } else {
-      currentPara = `${currentPara} ${line}`;
-    }
-  }
-  flushPara();
-  return blocks.join('\n\n');
 }
 
 ipcMain.handle('vault:importDocuments', async () => {

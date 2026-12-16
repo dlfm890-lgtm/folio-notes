@@ -2139,6 +2139,11 @@ export const App: React.FC = () => {
           updatePageById(activePage.id, { content: md });
           showToast('선택한 버전으로 복원했습니다.');
         }}
+        onExtractAsNewNote={async (title, md) => {
+          const created = await handleCreatePage(null, 'page', undefined, activePage?.folder || '');
+          updatePageById(created.id, { title, content: md, icon: activePage?.icon || '🌿' });
+          showToast(`Git 커밋에서 "${title}" 노트를 새로 꺼냈습니다.`);
+        }}
       />
 
       {/* Global Quick Capture Modal */}

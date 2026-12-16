@@ -1,0 +1,366 @@
+const fs = require('fs');
+const path = require('path');
+
+function unescapeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, h) => String.fromCharCode(parseInt(h, 16)));
+}
+
+function buildMarkdownTable(rows) {
+  if (!rows || rows.length === 0) return '';
+  const colCount = Math.max(...rows.map((r) => r.length));
+  if (colCount === 0) return '';
+  const normalized = rows.map((r) => {
+    const padded = [...r];
+    while (padded.length < colCount) padded.push('');
+    return padded.map((cell) => String(cell || '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim());
+  });
+  const header = `| ${normalized[0].join(' | ')} |`;
+  const sep = `| ${normalized[0].map(() => '---').join(' | ')} |`;
+  const body = normalized.slice(1).map((r) => `| ${r.join(' | ')} |`);
+  return [header, sep, ...body].join('\n');
+}
+
+async function extractHwpxMarkdown(filePath, vaultPath) {
+  const JSZip = require('jszip');
+  const buf = fs.readFileSync(filePath);
+  const zip = await JSZip.loadAsync(buf);
+  const sectionNames = Object.keys(zip.files)
+    .filter((name) => /^Contents\/section\d+\.xml$/i.test(name))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+  const extractParagraphText = (xmlChunk) => {
+    const normalized = xmlChunk
+      .replace(/<hp:lineBreak\s*\/>/gi, '\n')
+      .replace(/<hp:tab\b[^>]*\/>/gi, ' ');
+    const tMatches = normalized.match(/<hp:t[^>]*>([\s\S]*?)<\/hp:t>/g) || [];
+    return tMatches
+      .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
+      .join('')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+  };
+
+  const blocks = [];
+  const footnotes = [];
+  const endnotes = [];
+  const memos = [];
+
+  for (const secName of sectionNames) {
+    let xml = await zip.files[secName].async('string');
+
+    xml = xml.replace(/<hp:footNote\b[\s\S]*?<\/hp:footNote>/g, (fnXml) => {
+      const fnParas = fnXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [fnXml];
+      const text = fnParas.map((p) => extractParagraphText(p)).filter(Boolean).join(' ').trim();
+      if (!text) return '';
+      const num = footnotes.length + 1;
+      footnotes.push(`[^${num}]: ${text}`);
+      return `<hp:t>[^${num}]</hp:t>`;
+    });
+
+    xml = xml.replace(/<hp:endNote\b[\s\S]*?<\/hp:endNote>/g, (enXml) => {
+      const enParas = enXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [enXml];
+      const text = enParas.map((p) => extractParagraphText(p)).filter(Boolean).join(' ').trim();
+      if (!text) return '';
+      const num = endnotes.length + 1;
+      endnotes.push(`${num}. ${text}`);
+      return `<hp:t>[미주 ${num}]</hp:t>`;
+    });
+
+    xml = xml.replace(/<hp:memo\b[\s\S]*?<\/hp:memo>/g, (mXml) => {
+      const mParas = mXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [mXml];
+      const text = mParas.map((p) => extractParagraphText(p)).filter(Boolean).join(' ').trim();
+      if (text) memos.push(`- ${text}`);
+      return '';
+    });
+
+    const tableMap = new Map();
+    let tableIdx = 0;
+    const xmlWithTableTokens = xml.replace(/<hp:tbl\b[\s\S]*?<\/hp:tbl>/g, (tblXml) => {
+      const trMatches = tblXml.match(/<hp:tr\b[\s\S]*?<\/hp:tr>/g) || [];
+      const rows = [];
+      for (const trXml of trMatches) {
+        const tcMatches = trXml.match(/<hp:tc\b[\s\S]*?<\/hp:tc>/g) || [];
+        const rowCells = tcMatches.map((tcXml) => {
+          const cellParas = tcXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [tcXml];
+          return cellParas
+            .map((cp) => extractParagraphText(cp))
+            .filter(Boolean)
+            .join(' ');
+        });
+        if (rowCells.some(Boolean)) rows.push(rowCells);
+      }
+      const token = `@@FOLIO_HWPX_TABLE_${tableIdx++}@@`;
+      tableMap.set(token, buildMarkdownTable(rows));
+      return `<hp:p><hp:t>${token}</hp:t></hp:p>`;
+    });
+
+    const pMatches = xmlWithTableTokens.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [];
+    for (const pXml of pMatches) {
+      const line = extractParagraphText(pXml);
+      if (!line) continue;
+      if (tableMap.has(line)) {
+        const mdTbl = tableMap.get(line);
+        if (mdTbl) blocks.push(mdTbl);
+        continue;
+      }
+      blocks.push(line);
+    }
+  }
+
+  if (footnotes.length > 0) {
+    blocks.push('---', '## 각주 (Footnotes)', ...footnotes);
+  }
+  if (endnotes.length > 0) {
+    blocks.push('---', '## 미주 (Endnotes)', ...endnotes);
+  }
+  if (memos.length > 0) {
+    blocks.push('---', '## 메모 / 주석 (Comments)', ...memos);
+  }
+
+  if (vaultPath) {
+    const imgEntries = Object.keys(zip.files).filter((n) =>
+      /^BinData\/.+\.(png|jpg|jpeg|gif|webp)$/i.test(n)
+    );
+    for (const imgName of imgEntries.slice(0, 12)) {
+      try {
+        const imgBuf = await zip.files[imgName].async('nodebuffer');
+        const ext = path.extname(imgName).toLowerCase() || '.png';
+        const outName = `hwpx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${ext}`;
+        fs.writeFileSync(path.join(vaultPath, '_assets', outName), imgBuf);
+        blocks.push(`![${path.basename(imgName)}](_assets/${outName})`);
+      } catch {
+        // ignore single image extraction error
+      }
+    }
+  }
+
+  return blocks.join('\n\n');
+}
+
+async function extractDocxMarkdown(filePath, vaultPath) {
+  const JSZip = require('jszip');
+  const buf = fs.readFileSync(filePath);
+  const zip = await JSZip.loadAsync(buf);
+  const docEntry = zip.files['word/document.xml'];
+  if (!docEntry) return '';
+  const xml = await docEntry.async('string');
+
+  const parseDocxXmlToBlocks = (xmlStr) => {
+    const tableMap = new Map();
+    let tableIdx = 0;
+    const withTokens = xmlStr.replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/g, (tblXml) => {
+      const trMatches = tblXml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
+      const rows = [];
+      for (const trXml of trMatches) {
+        const tcMatches = trXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || [];
+        const rowCells = tcMatches.map((tcXml) => {
+          const cellParas = tcXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [tcXml];
+          return cellParas
+            .map((cp) => {
+              const tMatches = cp.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+              return tMatches
+                .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
+                .join('')
+                .trim();
+            })
+            .filter(Boolean)
+            .join(' ');
+        });
+        if (rowCells.some(Boolean)) rows.push(rowCells);
+      }
+      const token = `@@FOLIO_DOCX_TABLE_${tableIdx++}@@`;
+      tableMap.set(token, buildMarkdownTable(rows));
+      return `<w:p><w:t>${token}</w:t></w:p>`;
+    });
+
+    const out = [];
+    const pMatches = withTokens.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
+    for (const pXml of pMatches) {
+      const annotatedP = pXml
+        .replace(/<w:footnoteReference\b[^>]*w:id="(\d+)"[^>]*\/>/gi, '<w:t>[^$1]</w:t>')
+        .replace(/<w:endnoteReference\b[^>]*w:id="(\d+)"[^>]*\/>/gi, '<w:t>[미주 $1]</w:t>');
+      const tMatches = annotatedP.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+      const text = tMatches
+        .map((t) => unescapeXmlEntities(t.replace(/<[^>]+>/g, '')))
+        .join('')
+        .trim();
+      if (!text) continue;
+      if (tableMap.has(text)) {
+        const mdTbl = tableMap.get(text);
+        if (mdTbl) out.push(mdTbl);
+        continue;
+      }
+      const styleMatch = pXml.match(/<w:pStyle\s+w:val="([^"]+)"/i);
+      const styleVal = (styleMatch?.[1] || '').toLowerCase();
+      const isList = /<w:numPr\b/.test(pXml);
+      if (styleVal.includes('heading1') || styleVal === '1' || styleVal === 'title') {
+        out.push(`# ${text}`);
+      } else if (styleVal.includes('heading2') || styleVal === '2') {
+        out.push(`## ${text}`);
+      } else if (styleVal.includes('heading3') || styleVal === '3') {
+        out.push(`### ${text}`);
+      } else if (isList) {
+        out.push(`- ${text}`);
+      } else {
+        out.push(text);
+      }
+    }
+    return out;
+  };
+
+  const blocks = parseDocxXmlToBlocks(xml);
+
+  const extractWordNotes = (noteXml, tagName, prefixFn) => {
+    const items = [];
+    const rx = new RegExp(`<w:${tagName}\\b([^>]*)>([\\s\\S]*?)<\\/w:${tagName}>`, 'gi');
+    let m;
+    while ((m = rx.exec(noteXml)) !== null) {
+      const attrs = m[1] || '';
+      const idMatch = attrs.match(/w:id="([^"]+)"/i);
+      const id = idMatch ? idMatch[1] : '';
+      if (id === '-1' || id === '0') continue;
+      const authorMatch = attrs.match(/w:author="([^"]+)"/i);
+      const author = authorMatch ? unescapeXmlEntities(authorMatch[1]) : '';
+      const text = parseDocxXmlToBlocks(m[2]).join(' ').trim();
+      if (text) items.push(prefixFn(id, author, text));
+    }
+    return items;
+  };
+
+  const footnotesEntry = zip.files['word/footnotes.xml'];
+  if (footnotesEntry) {
+    try {
+      const fnXml = await footnotesEntry.async('string');
+      const fnItems = extractWordNotes(fnXml, 'footnote', (id, _a, t) => `[^${id || '?'}]: ${t}`);
+      if (fnItems.length > 0) {
+        blocks.push('---', '## 각주 (Footnotes)', ...fnItems);
+      }
+    } catch {
+      // ignore footnotes parse failure
+    }
+  }
+
+  const endnotesEntry = zip.files['word/endnotes.xml'];
+  if (endnotesEntry) {
+    try {
+      const enXml = await endnotesEntry.async('string');
+      const enItems = extractWordNotes(enXml, 'endnote', (id, _a, t) => `${id || '-'}. ${t}`);
+      if (enItems.length > 0) {
+        blocks.push('---', '## 미주 (Endnotes)', ...enItems);
+      }
+    } catch {
+      // ignore endnotes parse failure
+    }
+  }
+
+  const commentsEntry = zip.files['word/comments.xml'];
+  if (commentsEntry) {
+    try {
+      const cmXml = await commentsEntry.async('string');
+      const cmItems = extractWordNotes(
+        cmXml,
+        'comment',
+        (_id, author, t) => `- ${author ? `**${author}**: ` : ''}${t}`
+      );
+      if (cmItems.length > 0) {
+        blocks.push('---', '## 메모 / 주석 (Comments)', ...cmItems);
+      }
+    } catch {
+      // ignore comments parse failure
+    }
+  }
+
+  if (vaultPath) {
+    const imgEntries = Object.keys(zip.files).filter((n) =>
+      /^word\/media\/.+\.(png|jpg|jpeg|gif|webp)$/i.test(n)
+    );
+    for (const imgName of imgEntries.slice(0, 12)) {
+      try {
+        const imgBuf = await zip.files[imgName].async('nodebuffer');
+        const ext = path.extname(imgName).toLowerCase() || '.png';
+        const outName = `docx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${ext}`;
+        fs.writeFileSync(path.join(vaultPath, '_assets', outName), imgBuf);
+        blocks.push(`![${path.basename(imgName)}](_assets/${outName})`);
+      } catch {
+        // ignore single image extraction error
+      }
+    }
+  }
+
+  return blocks.join('\n\n');
+}
+
+/**
+ * Extract readable Markdown from PDF using actively maintained `unpdf`
+ * (powered by official Mozilla PDF.js, replacing unmaintained `pdf-parse`).
+ */
+async function extractPdfMarkdown(filePath) {
+  const { extractText, getDocumentProxy } = await import('unpdf');
+  const buf = fs.readFileSync(filePath);
+  const pdf = await getDocumentProxy(new Uint8Array(buf));
+  const { text } = await extractText(pdf, { mergePages: true });
+  const raw = String(text || '').replace(/\r\n/g, '\n');
+  const lines = raw.split('\n');
+  const blocks = [];
+  let currentPara = '';
+
+  const flushPara = () => {
+    const clean = currentPara.replace(/\s{2,}/g, ' ').trim();
+    if (clean) blocks.push(clean);
+    currentPara = '';
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (/^-?\s*\d{1,4}\s*-?$/.test(line)) {
+      flushPara();
+      continue;
+    }
+    if (!line) {
+      flushPara();
+      continue;
+    }
+    if (/^[•▪▸◦‣]\s*/.test(line)) {
+      flushPara();
+      blocks.push(`- ${line.replace(/^[•▪▸◦‣]\s*/, '').trim()}`);
+      continue;
+    }
+    if (
+      /^(제\s*\d+\s*[장절편]|[IVX]+\.\s+|\d+\.\s+[가-힣A-Za-z]|Abstract|Introduction|Conclusion|References|서론|본론|결론|참고문헌)/i.test(
+        line
+      ) &&
+      line.length < 70
+    ) {
+      flushPara();
+      blocks.push(`## ${line}`);
+      continue;
+    }
+    if (!currentPara) {
+      currentPara = line;
+    } else if (/[.!?다요음됨함:]$/.test(currentPara) && line.length > 25) {
+      flushPara();
+      currentPara = line;
+    } else if (currentPara.endsWith('-')) {
+      currentPara = currentPara.slice(0, -1) + line;
+    } else {
+      currentPara = `${currentPara} ${line}`;
+    }
+  }
+  flushPara();
+  return blocks.join('\n\n');
+}
+
+module.exports = {
+  unescapeXmlEntities,
+  buildMarkdownTable,
+  extractHwpxMarkdown,
+  extractDocxMarkdown,
+  extractPdfMarkdown,
+};

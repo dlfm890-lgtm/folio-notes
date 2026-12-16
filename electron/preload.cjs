@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld('folio', {
   reloadVault: () => ipcRenderer.invoke('vault:reload'),
   listHistory: (pageId) => ipcRenderer.invoke('history:list', pageId),
   saveHistoryNow: (page) => ipcRenderer.invoke('history:saveNow', page),
+  listGitHistory: (pageId) => ipcRenderer.invoke('history:listGit', pageId),
+  readGitCommit: (payload) => ipcRenderer.invoke('history:readGitCommit', payload),
   exportPDF: (payload) => ipcRenderer.invoke('vault:exportPDF', payload),
   // Updates & External Agent / Calendar Bridge
   checkForUpdates: () => ipcRenderer.invoke('app:checkUpdate'),
