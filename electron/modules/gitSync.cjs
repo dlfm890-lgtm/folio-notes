@@ -1,0 +1,634 @@
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+const matter = require('gray-matter');
+
+const MAX_SAFE_GIT_FILE_BYTES = 45 * 1024 * 1024; // 45 MB (safe below GitHub 50MB warning / 100MB limit)
+
+const BASELINE_GITIGNORE_LINES = [
+  '.DS_Store',
+  'Thumbs.db',
+  'desktop.ini',
+  '.trash/',
+  '.history/',
+  '*.tmp',
+  '.*.icloud',
+  '~$*',
+  '.env',
+  '.env.*',
+  'folio-config.json',
+];
+
+const STARTER_FILENAMES = new Set([
+  'Folio 시작 가이드.md',
+  '빠른 메모 & 아이디어.md',
+  '개인 프로젝트 & 할 일.md',
+  '주간 독서 노트 정리.md',
+  '운동 루틴 계획 세우기.md',
+  '여행 체크리스트 작성.md',
+  '개인 지식 보관함 세팅.md',
+]);
+
+function execGitBuffer(args, cwd, envPath, gitBin = 'git') {
+  return new Promise((resolve, reject) => {
+    execFile(
+      gitBin || 'git',
+      args,
+      {
+        cwd,
+        env: { ...process.env, ...(envPath ? { PATH: envPath } : {}) },
+        timeout: 60000,
+        maxBuffer: 64 * 1024 * 1024,
+        encoding: 'buffer',
+        windowsHide: true,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const msg = ((stderr && stderr.toString('utf8')) || (stdout && stdout.toString('utf8')) || err.message || '').trim();
+          const wrapped = new Error(msg);
+          wrapped.code = err.code;
+          wrapped.stdout = stdout;
+          wrapped.stderr = stderr;
+          return reject(wrapped);
+        }
+        resolve(stdout || Buffer.alloc(0));
+      }
+    );
+  });
+}
+
+async function execGitText(args, cwd, envPath, gitBin = 'git') {
+  const buf = await execGitBuffer(args, cwd, envPath, gitBin);
+  return buf.toString('utf8').trim();
+}
+
+function isOnlyStarterVault(dirPath) {
+  if (!fs.existsSync(dirPath)) return true;
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  for (const e of entries) {
+    if (e.name.startsWith('.') || e.name === '_assets') continue;
+    if (e.isDirectory()) return false;
+    if (e.isFile() && e.name.endsWith('.md') && !STARTER_FILENAMES.has(e.name.normalize('NFC'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function ensureSafeGitignore(cwd) {
+  const gitignorePath = path.join(cwd, '.gitignore');
+  let existing = '';
+  if (fs.existsSync(gitignorePath)) {
+    existing = fs.readFileSync(gitignorePath, 'utf8');
+  }
+  const existingLines = new Set(
+    existing
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+  );
+  const missing = BASELINE_GITIGNORE_LINES.filter((line) => !existingLines.has(line));
+  if (!fs.existsSync(gitignorePath) || missing.length > 0) {
+    const prefix = existing && !existing.endsWith('\n') ? `${existing}\n` : existing;
+    fs.writeFileSync(gitignorePath, `${prefix}${missing.join('\n')}\n`, 'utf8');
+  }
+}
+
+function isForbiddenGitPath(relPosixPath) {
+  const norm = relPosixPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!norm) return true;
+  const parts = norm.split('/');
+  if (parts.some((seg) => seg === '.git' || seg === '.trash' || seg === '.history')) {
+    return true;
+  }
+  const base = parts[parts.length - 1];
+  const lower = base.toLowerCase();
+  if (
+    base === '.DS_Store' ||
+    lower === 'thumbs.db' ||
+    lower === 'desktop.ini' ||
+    lower === 'folio-config.json' ||
+    lower === '.env' ||
+    lower.startsWith('.env.') ||
+    lower.endsWith('.tmp') ||
+    lower.endsWith('.swp') ||
+    lower.endsWith('.icloud') ||
+    base.startsWith('~$') ||
+    lower.endsWith('.pem') ||
+    lower.endsWith('.key') ||
+    (lower.includes('credentials') && lower.endsWith('.json')) ||
+    (lower.includes('secret') && lower.endsWith('.json'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Parse `git status --porcelain=v1 -z -uall` safely with explicit pathspec staging.
+ * Stages only safe vault paths and skips forbidden / oversized (>45MB) files.
+ */
+async function stageSafeVaultChanges(cwd, envPath) {
+  ensureSafeGitignore(cwd);
+  const rawBuf = await execGitBuffer(['status', '--porcelain=v1', '-z', '-uall'], cwd, envPath);
+  if (!rawBuf.length) {
+    return { stagedCount: 0, skippedLargeFiles: [] };
+  }
+
+  const tokens = rawBuf.toString('utf8').split('\0');
+  const candidatePaths = new Set();
+  const skippedLargeFiles = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    const relPath = entry.slice(3);
+    // In porcelain v1 -z, R (rename) or C (copy) has the source path in the next NUL token
+    let origPath = null;
+    if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
+      origPath = tokens[i + 1] || null;
+      i += 1;
+    }
+
+    for (const p of [relPath, origPath]) {
+      if (!p) continue;
+      if (isForbiddenGitPath(p)) continue;
+      const abs = path.join(cwd, p);
+      if (fs.existsSync(abs)) {
+        try {
+          const st = fs.lstatSync(abs);
+          if (st.isSymbolicLink()) continue;
+          if (st.isFile() && st.size > MAX_SAFE_GIT_FILE_BYTES) {
+            skippedLargeFiles.push(p);
+            continue;
+          }
+        } catch {
+          continue;
+        }
+      }
+      candidatePaths.add(p);
+    }
+  }
+
+  const pathsToStage = Array.from(candidatePaths);
+  const BATCH_SIZE = 50;
+  for (let i = 0; i < pathsToStage.length; i += BATCH_SIZE) {
+    const slice = pathsToStage.slice(i, i + BATCH_SIZE);
+    await execGitBuffer(['add', '--', ...slice], cwd, envPath);
+  }
+
+  return { stagedCount: pathsToStage.length, skippedLargeFiles };
+}
+
+async function hasHeadCommit(cwd, envPath) {
+  try {
+    await execGitText(['rev-parse', '--verify', 'HEAD'], cwd, envPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function hasStagedChanges(cwd, envPath) {
+  if (!(await hasHeadCommit(cwd, envPath))) {
+    const cached = await execGitText(['diff', '--cached', '--name-only'], cwd, envPath);
+    return Boolean(cached);
+  }
+  try {
+    await execGitBuffer(['diff', '--cached', '--quiet'], cwd, envPath);
+    return false; // exit 0 -> no staged diff
+  } catch {
+    return true; // exit 1 -> staged changes present
+  }
+}
+
+async function commitStagedIfAny(cwd, message, envPath) {
+  if (!(await hasStagedChanges(cwd, envPath))) return false;
+  await execGitText(['commit', '-m', message], cwd, envPath);
+  return true;
+}
+
+async function ensureGitIdentity(cwd, envPath) {
+  await execGitText(['config', 'core.quotepath', 'false'], cwd, envPath).catch(() => {});
+  try {
+    const name = await execGitText(['config', 'user.name'], cwd, envPath);
+    if (!name) throw new Error('empty');
+  } catch {
+    await execGitText(['config', 'user.name', 'Folio User'], cwd, envPath);
+  }
+  try {
+    const email = await execGitText(['config', 'user.email'], cwd, envPath);
+    if (!email) throw new Error('empty');
+  } catch {
+    await execGitText(['config', 'user.email', 'folio@local.invalid'], cwd, envPath);
+  }
+}
+
+async function detectRemoteBranch(cwd, envPath) {
+  for (const branch of ['main', 'master']) {
+    try {
+      await execGitText(['rev-parse', '--verify', `refs/remotes/origin/${branch}`], cwd, envPath);
+      return branch;
+    } catch {
+      // try next
+    }
+  }
+  try {
+    const refs = await execGitText(['for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin/'], cwd, envPath);
+    const first = refs
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .find((s) => s && s !== 'origin/HEAD');
+    if (first) return first.replace(/^origin\//, '');
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function formatStampForFilename(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function makeUniqueConflictRelPath(cwd, relPath, label) {
+  const dir = path.dirname(relPath);
+  const ext = path.extname(relPath);
+  const base = path.basename(relPath, ext);
+  const stamp = formatStampForFilename();
+  let candidate = path.join(dir, `${base} (${label} ${stamp})${ext}`);
+  let counter = 2;
+  while (fs.existsSync(path.join(cwd, candidate))) {
+    candidate = path.join(dir, `${base} (${label} ${stamp}-${counter})${ext}`);
+    counter += 1;
+  }
+  return candidate.replace(/\\/g, '/');
+}
+
+function prepareConflictMarkdownBuffer(buf, label) {
+  try {
+    const raw = buf.toString('utf8');
+    const parsed = matter(raw);
+    if (parsed && parsed.data && typeof parsed.data === 'object' && Object.keys(parsed.data).length > 0) {
+      const nextData = { ...parsed.data };
+      nextData.id = `pg_conflict_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      if (typeof nextData.title === 'string' && nextData.title.trim()) {
+        nextData.title = `${nextData.title} (${label})`;
+      }
+      nextData.updatedAt = new Date().toISOString();
+      return Buffer.from(matter.stringify(parsed.content.replace(/^\n/, ''), nextData), 'utf8');
+    }
+  } catch {
+    // If YAML is malformed, preserve exact bytes without losing a single character
+  }
+  return buf;
+}
+
+async function preserveCollidingUntrackedFiles(cwd, remoteRef, envPath) {
+  const preserved = [];
+  let remoteFiles = [];
+  try {
+    const out = await execGitBuffer(['ls-tree', '-r', '-z', '--name-only', remoteRef], cwd, envPath);
+    remoteFiles = out.toString('utf8').split('\0').filter(Boolean);
+  } catch {
+    return preserved;
+  }
+  if (!remoteFiles.length) return preserved;
+
+  let trackedSet = new Set();
+  try {
+    const trackedOut = await execGitBuffer(['ls-files', '-z'], cwd, envPath);
+    trackedSet = new Set(trackedOut.toString('utf8').split('\0').filter(Boolean));
+  } catch {
+    // ignore
+  }
+
+  for (const rel of remoteFiles) {
+    if (trackedSet.has(rel)) continue;
+    const abs = path.join(cwd, rel);
+    if (!fs.existsSync(abs)) continue;
+    const st = fs.lstatSync(abs);
+    if (!st.isFile()) continue;
+
+    if (rel === '.gitignore') {
+      // Merge local + remote .gitignore lines cleanly after checkout instead of creating a conflict copy
+      fs.unlinkSync(abs);
+      continue;
+    }
+
+    // Untracked local file would collide with incoming remote file: preserve it safely!
+    const backupRel = makeUniqueConflictRelPath(cwd, rel, '로컬 보관본');
+    const backupAbs = path.join(cwd, backupRel);
+    fs.mkdirSync(path.dirname(backupAbs), { recursive: true });
+    const rawBuf = fs.readFileSync(abs);
+    const outBuf = rel.toLowerCase().endsWith('.md')
+      ? prepareConflictMarkdownBuffer(rawBuf, '로컬 보관본')
+      : rawBuf;
+    fs.writeFileSync(backupAbs, outBuf);
+    if (fs.existsSync(backupAbs) && fs.statSync(backupAbs).size > 0) {
+      fs.unlinkSync(abs);
+      preserved.push(backupRel);
+    }
+  }
+  return preserved;
+}
+
+async function readIndexStageBuffer(cwd, stage, relPath, envPath) {
+  try {
+    return await execGitBuffer(['show', `:${stage}:${relPath}`], cwd, envPath);
+  } catch {
+    return null;
+  }
+}
+
+async function isMergeInProgress(cwd, envPath) {
+  try {
+    await execGitText(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], cwd, envPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Non-destructive merge:
+ * - Tries fast-forward first.
+ * - Never uses destructive force/hard flags or auto-discard merge strategies.
+ * - On any file conflict, keeps local version in place AND saves remote version as a sibling `(원격 충돌 사본 ...)` note.
+ */
+async function mergeRemoteSafely(cwd, remoteRef, envPath) {
+  const preservedUntracked = await preserveCollidingUntrackedFiles(cwd, remoteRef, envPath);
+
+  // 1. Try clean fast-forward first
+  try {
+    await execGitText(['merge', '--ff-only', remoteRef], cwd, envPath);
+    if (preservedUntracked.length > 0) {
+      await stageSafeVaultChanges(cwd, envPath);
+      await commitStagedIfAny(cwd, `Folio preserve ${preservedUntracked.length} local file(s)`, envPath);
+    }
+    return { conflictCopies: [...preservedUntracked] };
+  } catch {
+    // Diverged or unrelated histories -> fall through to real 3-way merge
+  }
+
+  // 2. Run 3-way merge without auto-discarding either side
+  let mergeFailed = false;
+  try {
+    await execGitText(['merge', '--no-commit', '--no-ff', '--allow-unrelated-histories', remoteRef], cwd, envPath);
+  } catch {
+    mergeFailed = true;
+  }
+
+  // 3. Check unmerged (conflicted) index entries
+  const unmergedBuf = await execGitBuffer(['diff', '--name-only', '--diff-filter=U', '-z'], cwd, envPath);
+  const conflictedFiles = Array.from(new Set(unmergedBuf.toString('utf8').split('\0').filter(Boolean)));
+  const conflictCopies = [...preservedUntracked];
+
+  if (mergeFailed && conflictedFiles.length === 0 && !(await isMergeInProgress(cwd, envPath))) {
+    throw new Error('원격 브랜치 병합을 시작할 수 없습니다. 로컬 저장소 상태를 확인해 주세요.');
+  }
+
+  for (const relPath of conflictedFiles) {
+    const oursBuf = await readIndexStageBuffer(cwd, 2, relPath, envPath);
+    const theirsBuf = await readIndexStageBuffer(cwd, 3, relPath, envPath);
+    const absTarget = path.join(cwd, relPath);
+    fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+
+    if (oursBuf && theirsBuf) {
+      // Write local version back cleanly (no <<<<<<< conflict markers breaking YAML/Markdown!)
+      fs.writeFileSync(absTarget, oursBuf);
+      const toStage = [relPath];
+
+      if (!oursBuf.equals(theirsBuf)) {
+        const copyRel = makeUniqueConflictRelPath(cwd, relPath, '원격 충돌 사본');
+        const copyAbs = path.join(cwd, copyRel);
+        fs.mkdirSync(path.dirname(copyAbs), { recursive: true });
+        const copyBuf = relPath.toLowerCase().endsWith('.md')
+          ? prepareConflictMarkdownBuffer(theirsBuf, '원격 충돌 사본')
+          : theirsBuf;
+        fs.writeFileSync(copyAbs, copyBuf);
+        conflictCopies.push(copyRel);
+        toStage.push(copyRel);
+      }
+
+      await execGitBuffer(['add', '--', ...toStage], cwd, envPath);
+    } else if (oursBuf || theirsBuf) {
+      // Modify/delete conflict: ALWAYS preserve the surviving/edited content rather than deleting user work
+      const surviving = oursBuf || theirsBuf;
+      fs.writeFileSync(absTarget, surviving);
+      await execGitBuffer(['add', '--', relPath], cwd, envPath);
+    }
+  }
+
+  if (preservedUntracked.length > 0) {
+    await stageSafeVaultChanges(cwd, envPath);
+  }
+
+  if (await isMergeInProgress(cwd, envPath)) {
+    const msg =
+      conflictCopies.length > 0
+        ? `Folio merge (충돌 사본 ${conflictCopies.length}개 안전 보관)`
+        : `Folio merge ${remoteRef}`;
+    await execGitText(['commit', '-m', msg], cwd, envPath);
+  } else {
+    await commitStagedIfAny(cwd, `Folio merge ${remoteRef}`, envPath);
+  }
+
+  return { conflictCopies };
+}
+
+async function checkoutTrackingBranchFromUnborn(cwd, remoteBranch, envPath) {
+  try {
+    await execGitText(['checkout', '-b', remoteBranch, '--track', `origin/${remoteBranch}`], cwd, envPath);
+  } catch {
+    await execGitText(['branch', '--set-upstream-to', `origin/${remoteBranch}`, remoteBranch], cwd, envPath).catch(() => {});
+    await execGitText(['merge', '--ff-only', `origin/${remoteBranch}`], cwd, envPath);
+  }
+  ensureSafeGitignore(cwd);
+}
+function archiveStarterFilesToTrash(cwd) {
+  const trashBackupDir = path.join(cwd, '.trash', `_starter_backup_${Date.now()}`);
+  const entries = fs.readdirSync(cwd, { withFileTypes: true });
+  const moved = [];
+  for (const e of entries) {
+    if (!e.isFile() || !e.name.endsWith('.md')) continue;
+    if (!STARTER_FILENAMES.has(e.name.normalize('NFC'))) continue;
+    fs.mkdirSync(trashBackupDir, { recursive: true });
+    const src = path.join(cwd, e.name);
+    const dest = path.join(trashBackupDir, e.name);
+    fs.copyFileSync(src, dest);
+    if (!fs.existsSync(dest) || fs.statSync(dest).size !== fs.statSync(src).size) {
+      throw new Error(`초기 가이드 노트 백업 검증 실패: ${e.name}`);
+    }
+    moved.push({ src, dest });
+  }
+  for (const item of moved) {
+    fs.unlinkSync(item.src);
+  }
+}
+
+/**
+ * Full safe Git sync / pull handler.
+ * @param {object} opts
+ * @param {string} opts.cwd - Vault directory path
+ * @param {string} opts.remoteUrl - Trimmed remote URL (optional)
+ * @param {'sync'|'pull'} opts.mode - 'sync' (commit + merge + push) or 'pull' (commit local + fetch + merge)
+ * @param {string} opts.envPath - Extended PATH for locating git binary
+ * @param {() => void} [opts.onBeforeDiskMutation] - Callback to bump lastSelfWriteAt watcher guard
+ */
+async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath, onBeforeDiskMutation }) {
+  const trimmedUrl = String(remoteUrl || '').trim();
+  const isFreshGitRepo = !fs.existsSync(path.join(cwd, '.git'));
+  const localOnlyStarter = isOnlyStarterVault(cwd);
+
+  if (isFreshGitRepo) {
+    await execGitText(['init', '-b', 'main'], cwd, envPath).catch(async () => {
+      await execGitText(['init'], cwd, envPath);
+    });
+  }
+  ensureSafeGitignore(cwd);
+  await ensureGitIdentity(cwd, envPath);
+
+  if (trimmedUrl) {
+    try {
+      await execGitText(['remote', 'set-url', 'origin', trimmedUrl], cwd, envPath);
+    } catch {
+      await execGitText(['remote', 'add', 'origin', trimmedUrl], cwd, envPath);
+    }
+  }
+
+  let allConflictCopies = [];
+  let allSkippedLarge = [];
+
+  if (trimmedUrl) {
+    try {
+      await execGitText(['fetch', 'origin'], cwd, envPath);
+    } catch (err) {
+      throw new Error(`원격 저장소 연결 실패 (URL 또는 로그인/권한을 확인하세요): ${err.message}`);
+    }
+
+    const remoteBranch = await detectRemoteBranch(cwd, envPath);
+
+    if (!remoteBranch && mode === 'pull') {
+      throw new Error('원격 GitHub 저장소가 비어 있어 불러올 노트가 없습니다.');
+    }
+
+    // First-time connection to an existing remote repo when local vault only has starter notes:
+    // Archive starter notes into .trash/_starter_backup_* (zero data loss, zero --force / --hard!)
+    if (isFreshGitRepo && remoteBranch && localOnlyStarter) {
+      if (onBeforeDiskMutation) onBeforeDiskMutation();
+      archiveStarterFilesToTrash(cwd);
+      const preserved = await preserveCollidingUntrackedFiles(cwd, `origin/${remoteBranch}`, envPath);
+      allConflictCopies.push(...preserved);
+      await checkoutTrackingBranchFromUnborn(cwd, remoteBranch, envPath);
+      if (preserved.length > 0) {
+        const stg = await stageSafeVaultChanges(cwd, envPath);
+        allSkippedLarge.push(...stg.skippedLargeFiles);
+        await commitStagedIfAny(cwd, `Folio local backup (${preserved.length} file(s))`, envPath);
+      }
+      if (mode === 'pull') {
+        return {
+          message: buildSyncSummary(`GitHub(${remoteBranch})에서 클라우드 노트를 안전하게 불러왔습니다`, allConflictCopies, allSkippedLarge),
+          conflictCopies: allConflictCopies,
+          skippedLargeFiles: allSkippedLarge,
+        };
+      }
+    } else {
+      // Commit any local work FIRST so uncommitted edits are never overwritten
+      if (onBeforeDiskMutation) onBeforeDiskMutation();
+      const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      const stg = await stageSafeVaultChanges(cwd, envPath);
+      allSkippedLarge.push(...stg.skippedLargeFiles);
+      await commitStagedIfAny(cwd, `Folio sync ${stamp}`, envPath);
+
+      if (remoteBranch) {
+        if (!(await hasHeadCommit(cwd, envPath))) {
+          const preserved = await preserveCollidingUntrackedFiles(cwd, `origin/${remoteBranch}`, envPath);
+          allConflictCopies.push(...preserved);
+          await checkoutTrackingBranchFromUnborn(cwd, remoteBranch, envPath);
+        } else {
+          if (isFreshGitRepo) {
+            await execGitText(['branch', '-M', remoteBranch], cwd, envPath).catch(() => {});
+          }
+          const mergeRes = await mergeRemoteSafely(cwd, `origin/${remoteBranch}`, envPath);
+          allConflictCopies.push(...mergeRes.conflictCopies);
+        }
+      }
+
+      if (mode === 'pull') {
+        return {
+          message: buildSyncSummary(
+            `GitHub(${remoteBranch || 'main'})에서 최신 노트를 안전하게 병합했습니다`,
+            allConflictCopies,
+            allSkippedLarge
+          ),
+          conflictCopies: allConflictCopies,
+          skippedLargeFiles: allSkippedLarge,
+        };
+      }
+    }
+
+    // Stage any remaining safe changes before push (mode === 'sync')
+    const postStg = await stageSafeVaultChanges(cwd, envPath);
+    allSkippedLarge.push(...postStg.skippedLargeFiles);
+    const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    await commitStagedIfAny(cwd, `Folio sync ${stamp}`, envPath);
+
+    if (!(await hasHeadCommit(cwd, envPath))) {
+      // Ensure at least .gitignore is committed if vault is completely empty
+      await execGitBuffer(['add', '--', '.gitignore'], cwd, envPath);
+      await commitStagedIfAny(cwd, `Folio initial commit ${stamp}`, envPath);
+    }
+
+    try {
+      await execGitText(['push', '-u', 'origin', 'HEAD'], cwd, envPath);
+    } catch (err) {
+      throw new Error(`Git Push 실패: ${err.message}`);
+    }
+
+    return {
+      message: buildSyncSummary('GitHub 원격 저장소 양방향 안전 동기화 완료', allConflictCopies, allSkippedLarge),
+      conflictCopies: allConflictCopies,
+      skippedLargeFiles: Array.from(new Set(allSkippedLarge)),
+    };
+  }
+
+  // Local-only Git commit (no remoteUrl configured)
+  if (onBeforeDiskMutation) onBeforeDiskMutation();
+  const stg = await stageSafeVaultChanges(cwd, envPath);
+  allSkippedLarge.push(...stg.skippedLargeFiles);
+  const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const committed = await commitStagedIfAny(cwd, `Folio sync ${stamp}`, envPath);
+
+  return {
+    message: buildSyncSummary(
+      committed ? '로컬 Git 커밋 완료' : '변경된 노트가 없어 최신 상태입니다',
+      allConflictCopies,
+      allSkippedLarge
+    ),
+    conflictCopies: allConflictCopies,
+    skippedLargeFiles: Array.from(new Set(allSkippedLarge)),
+  };
+}
+
+function buildSyncSummary(baseMsg, conflictCopies, skippedLargeFiles) {
+  const extras = [];
+  const uniqueConflicts = Array.from(new Set(conflictCopies));
+  const uniqueLarge = Array.from(new Set(skippedLargeFiles));
+  if (uniqueConflicts.length > 0) {
+    extras.push(`충돌 노트 ${uniqueConflicts.length}개는 사본으로 함께 보관됨`);
+  }
+  if (uniqueLarge.length > 0) {
+    extras.push(`45MB 초과 대용량 파일 ${uniqueLarge.length}개는 Git 커밋에서 제외됨`);
+  }
+  return extras.length > 0 ? `${baseMsg} (${extras.join(' · ')})` : baseMsg;
+}
+
+module.exports = {
+  syncVaultGitSafely,
+  stageSafeVaultChanges,
+  mergeRemoteSafely,
+  ensureSafeGitignore,
+  isForbiddenGitPath,
+};

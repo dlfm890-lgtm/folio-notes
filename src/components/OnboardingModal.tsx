@@ -212,7 +212,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       title: '왼쪽엔 자료, 오른쪽엔 필기! 드래그로 비율 조절',
       subtitle: '논문 읽으면서 요약하거나 설교 본문 보면서 원고를 쓸 때 최고예요.',
       howTo: [
-        { num: '1', text: '상단 2분할 아이콘(Mac: Cmd+Shift+\\ · Win: Ctrl+Shift+\\)을 누르면 화면이 좌우로 부드럽게 나뉩니다.' },
+        {
+          num: '1',
+          text: '노트 상단의 2분할 아이콘을 클릭하면 화면이 좌우로 부드럽게 나뉩니다.',
+          shortcut: 'Mac ⌘⇧\\ · Win Ctrl+Shift+\\',
+        },
         { num: '2', text: '가운데 구분선을 마우스로 잡고 좌우로 드래그하면 원하는 비율(25%~75%)로 조절돼요. 더블클릭하면 50:50으로 돌아옵니다.' },
         { num: '3', text: '각 창 제목을 클릭해 검색하거나, 왼쪽 사이드바에서 노트를 끌어다 놓으면 그 창에 바로 열려요.' },
       ],
@@ -302,8 +306,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       subtitle: '강의·설교·아이디어를 가장 편한 방식으로 정리해 보세요.',
       howTo: [
         { num: '1', text: '상단 [마인드맵] 버튼을 누르면 AI가 노트 전체를 읽어 3~6개 핵심 가지로 깔끔하게 시각화해 줍니다.' },
-        { num: '2', text: '상단 [🎙 받아쓰기](Mac: Cmd+Shift+D · Win: Ctrl+Shift+D)를 누르고 말하면 실시간으로 적히며, 끝나면 원본 녹음+AI 요약이 자동 첨부돼요.' },
-        { num: '3', text: '발표·설교할 때는 상단 [📖 낭독] 버튼을 눌러 큰 글씨 전용 화면과 예상 낭독 시간을 활용해 보세요.' },
+        {
+          num: '2',
+          text: '상단 [받아쓰기] 버튼을 누르고 말하면 실시간으로 적히며, 끝나면 원본 녹음 파일과 AI 요약이 자동 첨부돼요.',
+          shortcut: 'Mac ⌘⇧D · Win Ctrl+Shift+D',
+        },
+        { num: '3', text: '발표·설교할 때는 상단 [낭독] 버튼을 눌러 큰 글씨 전용 화면과 예상 낭독 시간을 활용해 보세요.' },
       ],
       visual: (
         <div className="relative w-full h-56 rounded-2xl bg-gradient-to-br from-rose-500/10 via-violet-500/6 to-emerald-500/10 border border-[var(--border-subtle)] p-4 flex items-center justify-center gap-5 overflow-hidden">
@@ -356,12 +364,36 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       title: '카드 등록 없이! 무료 Google 키 하나만 넣으면 AI가 켜져요',
       subtitle: '이 5단계만 그대로 따라 하시면 1분 만에 끝납니다. (평생 무료 티어 지원)',
       howTo: [
-        { num: '1', text: '아래 [① Google AI Studio 열기] 버튼을 눌러 평소 쓰시는 구글 계정으로 로그인하세요.' },
-        { num: '2', text: '화면의 파란 [Create API key] 버튼을 누릅니다. (처음이면 약관 동의 체크 → 프로젝트 생성 클릭)' },
-        { num: '3', text: '화면에 나타난 "AIza..." 로 시작하는 긴 영어 코드를 [복사(Copy)] 버튼으로 복사합니다.' },
-        { num: '4', text: '아래 [② Folio AI 설정 열기](Mac: Cmd+, · Win: Ctrl+,)를 눌러 [Gemini API Key] 칸에 붙여넣기(Mac: Cmd+V · Win: Ctrl+V) 하세요.' },
-        { num: '5', text: '[연결 테스트]를 눌러 초록색 "✓ 연결 성공"이 뜨면 [저장] 클릭! 이제 AI · 받아쓰기 · 마인드맵 · PDF 정밀 변환이 모두 켜집니다.' },
+        { num: '1', text: '아래 [① Google AI Studio 열기] 버튼을 눌러 평소 쓰시는 구글 계정으로 로그인합니다.' },
+        { num: '2', text: '웹 화면 오른쪽 위의 파란 [Get API key] 또는 [Create API key] 버튼을 클릭합니다. (처음이면 약관 동의 후 생성)' },
+        { num: '3', text: '화면에 발급된 "AIza..." 로 시작하는 키 옆의 [복사(Copy)] 아이콘을 눌러 키를 복사합니다.' },
+        {
+          num: '4',
+          text: '아래 [② Folio AI 설정 열기] 버튼을 누른 뒤(평소에는 좌측 하단 ⚙️ 아이콘 클릭), [Gemini API Key] 입력칸에 복사한 키를 붙여넣습니다.',
+          shortcut: '설정: Mac ⌘, / Win Ctrl+, · 붙여넣기: Mac ⌘V / Win Ctrl+V',
+        },
+        { num: '5', text: '입력칸 옆 [연결 테스트]를 눌러 초록색 "연결됨" 표시를 확인한 뒤, 창 오른쪽 아래 [설정 저장]을 누르면 모든 AI 기능이 켜집니다!' },
       ],
+      actions: (
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={() => storage.openExternal('https://aistudio.google.com/apikey')}
+            className="px-3.5 py-2 rounded-xl bg-[var(--bg-sidebar)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[12px] font-semibold flex items-center gap-1.5 shadow-sm transition-colors"
+          >
+            <ExternalLink size={13} className="text-blue-500" />
+            ① Google AI Studio 열기 (무료 키 발급)
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenAISettings()}
+            className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[12px] font-semibold flex items-center gap-1.5 shadow-sm transition-colors"
+          >
+            <Settings size={13} />
+            ② Folio AI 설정 열기
+          </button>
+        </div>
+      ),
       visual: (
         <div className="relative w-full h-56 rounded-2xl bg-gradient-to-br from-blue-500/10 via-indigo-500/8 to-emerald-500/10 border border-[var(--border-subtle)] p-4 flex flex-col items-center justify-center gap-3 overflow-hidden">
           {/* Slow 5-step interactive browser & settings simulation */}
@@ -404,7 +436,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               )}
               {geminiPhase === 3 && (
                 <div className="w-full space-y-1 animate-folio-fade-up">
-                  <div className="text-[11px] font-semibold text-[var(--text-muted)]">Gemini API Key 입력칸에 붙여넣기 (Mac: ⌘V · Win: Ctrl+V)</div>
+                  <div className="text-[11px] font-semibold text-[var(--text-muted)]">4. Gemini API Key 칸에 붙여넣기 (Mac ⌘V · Win Ctrl+V)</div>
                   <div className="px-3 py-1.5 rounded-lg bg-[var(--bg-sidebar)] border-2 border-blue-500 font-mono text-[11.5px]">
                     AIzaSyD9xK2•••••••••••••••••
                   </div>
@@ -416,8 +448,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     <Check size={14} />
                   </span>
                   <div className="text-[12px]">
-                    <div className="font-bold">연결 성공! 이제 모든 AI 기능이 켜졌습니다 🎉</div>
-                    <div className="text-[10.5px] opacity-80">AI 요약 · 받아쓰기 · 마인드맵 · PDF 정밀 변환</div>
+                    <div className="font-bold">5. "연결됨" 확인 후 [설정 저장] 클릭! 🎉</div>
+                    <div className="text-[10.5px] opacity-80">AI 요약 · 받아쓰기 · 마인드맵 · PDF 정밀 변환 모두 활성화</div>
                   </div>
                 </div>
               )}
@@ -435,28 +467,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               ))}
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => storage.openExternal('https://aistudio.google.com/apikey')}
-              className="px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[11.5px] font-semibold flex items-center gap-1.5 shadow-sm"
-            >
-              <ExternalLink size={12} className="text-blue-500" />
-              ① Google AI Studio 열기 (무료)
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onClose(dontShowAgain);
-                onOpenAISettings();
-              }}
-              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11.5px] font-semibold flex items-center gap-1.5 shadow-sm"
-            >
-              <Settings size={12} />
-              ② Folio AI 설정 바로 열기
-            </button>
-          </div>
         </div>
       ),
     },
@@ -466,10 +476,26 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       title: '이미 쓰는 유료 AI(ChatGPT · Claude · Cursor)도 그대로 연결!',
       subtitle: '선택 사항이에요. 필요하신 분만 버튼 한 번으로 연결하세요.',
       howTo: [
-        { num: '1', text: 'OpenAI(Codex)나 Claude API 키가 있거나 PC에 CLI가 설치되어 있다면, ⚙️ AI 설정에서 바로 선택해 쓸 수 있어요.' },
-        { num: '2', text: '좌측 하단 🤖 아이콘(Mac: Cmd+Shift+A · Win: Ctrl+Shift+A)을 누르고 [✨ 모두 자동 연결] 버튼 한 번만 누르세요.' },
-        { num: '3', text: 'Antigravity · Codex · Claude Desktop · Cursor가 내 Folio 노트를 직접 읽고 새 노트나 일정을 추가해 줍니다.' },
+        { num: '1', text: 'OpenAI(Codex)나 Claude API 키가 있거나 PC에 CLI가 설치되어 있다면, 좌측 하단 ⚙️ AI 설정에서 바로 선택해 쓸 수 있어요.' },
+        {
+          num: '2',
+          text: '아래 [외부 AI 에이전트 원클릭 연결 열기] 버튼(평소에는 좌측 하단 🤖 아이콘)을 누르고 [감지된 에이전트 전체 연결]을 클릭하세요.',
+          shortcut: 'Mac ⌘⇧A · Win Ctrl+Shift+A',
+        },
+        { num: '3', text: 'Antigravity · Codex · Claude Desktop · Cursor가 내 기존 설정을 백업한 뒤 Folio 노트·일정 도구와 안전하게 연결됩니다.' },
       ],
+      actions: (
+        <div className="flex items-center justify-center pt-1">
+          <button
+            type="button"
+            onClick={() => onOpenAgentBridge()}
+            className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-[12px] font-semibold flex items-center gap-1.5 shadow-sm transition-colors"
+          >
+            <Bot size={13} />
+            외부 AI 에이전트 원클릭 연결 열기
+          </button>
+        </div>
+      ),
       visual: (
         <div className="relative w-full h-56 rounded-2xl bg-gradient-to-br from-violet-500/10 via-purple-500/6 to-blue-500/10 border border-[var(--border-subtle)] p-4 flex flex-col items-center justify-center gap-3 overflow-hidden">
           <div className="w-full max-w-[430px] rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-lg p-3.5 space-y-2.5 text-[11.5px]">
@@ -506,17 +532,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               ))}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              onClose(dontShowAgain);
-              onOpenAgentBridge();
-            }}
-            className="px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11.5px] font-semibold flex items-center gap-1.5 shadow-sm"
-          >
-            <Bot size={12} />
-            외부 AI 에이전트 원클릭 연결 열기
-          </button>
         </div>
       ),
     },
@@ -524,12 +539,24 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       short: '동기화·꾸미기',
       badge: 'STEP 8 / 8 · 모든 준비가 끝났어요!',
       title: '맥·윈도우 어디서나 이어 쓰고, 내 취향대로 꾸며요',
-      subtitle: '이 시작 가이드는 언제든 좌측 하단 📖 아이콘에서 다시 볼 수 있어요.',
+      subtitle: '이 시작 가이드는 언제든 좌측 하단 📖 아이콘 → [애니메이션 시작 가이드]에서 다시 볼 수 있어요.',
       howTo: [
-        { num: '1', text: '좌측 하단 ☁️ 아이콘에서 Google Drive · iCloud · OneDrive를 연결하면 맥과 윈도우에서 같은 노트를 이어 씁니다.' },
+        { num: '1', text: '아래 [지금 클라우드 연결하기] 버튼(평소에는 좌측 하단 ☁️ 아이콘)에서 iCloud · Google Drive · OneDrive · 비공개 GitHub를 안전하게 연결할 수 있어요.' },
         { num: '2', text: '좌측 하단 [A- 100% A+]로 글자 크기를, 🎨 팔레트로 계절·날씨 테마 11종을 마음대로 바꿔보세요.' },
-        { num: '3', text: '상단 [T] 메뉴에서 글꼴 · 창 크기 · [부드러운 애니메이션 ON/OFF]까지 자유롭게 조절할 수 있어요.' },
+        { num: '3', text: '노트 상단 [T] 메뉴에서 글꼴 · 창 크기 · [부드러운 애니메이션 ON/OFF]까지 자유롭게 조절할 수 있어요.' },
       ],
+      actions: (
+        <div className="flex items-center justify-center pt-1">
+          <button
+            type="button"
+            onClick={() => onOpenCloudSync()}
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-semibold flex items-center gap-1.5 shadow-sm transition-colors"
+          >
+            <Cloud size={13} />
+            지금 클라우드 연결하기
+          </button>
+        </div>
+      ),
       visual: (
         <div className="relative w-full h-56 rounded-2xl bg-gradient-to-br from-emerald-500/10 via-teal-500/6 to-blue-500/10 border border-[var(--border-subtle)] p-4 flex flex-col items-center justify-center gap-3.5 overflow-hidden">
           <div className="flex items-center gap-3">
@@ -540,7 +567,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             <div className="w-12 h-1 rounded-full animate-folio-flow" />
             <div className="px-4 py-2 rounded-xl bg-emerald-600 text-white shadow-md flex items-center gap-1.5 text-[12px] font-semibold">
               <Cloud size={15} />
-              <span>내 클라우드</span>
+              <span>내 클라우드 · Git</span>
             </div>
             <div className="w-12 h-1 rounded-full animate-folio-flow" />
             <div className="px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-sm flex items-center gap-1.5 text-[12px] font-medium">
@@ -548,18 +575,6 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               <span>Windows</span>
             </div>
           </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              onClose(dontShowAgain);
-              onOpenCloudSync();
-            }}
-            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11.5px] font-semibold flex items-center gap-1.5 shadow-sm"
-          >
-            <Cloud size={13} />
-            지금 클라우드 연결하기
-          </button>
         </div>
       ),
     },
@@ -641,7 +656,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           </div>
 
           <div className="space-y-2 pt-0.5">
-            {current.howTo.map((item) => (
+            {current.howTo.map((item: { num: string; text: string; shortcut?: string }) => (
               <div
                 key={item.num}
                 className="flex items-start gap-2.5 p-2.5 rounded-xl bg-[var(--bg-sidebar)]/70 border border-[var(--border-subtle)] text-[12.5px] leading-relaxed"
@@ -649,10 +664,19 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
                   {item.num}
                 </span>
-                <span className="text-[var(--text-primary)]/90">{item.text}</span>
+                <div className="flex-1 space-y-1">
+                  <div className="text-[var(--text-primary)]/90">{item.text}</div>
+                  {item.shortcut && (
+                    <div className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-muted)]">
+                      단축키 · {item.shortcut}
+                    </div>
+                  )}
+                </div>
               </div>
             ))}
           </div>
+
+          {'actions' in current && current.actions}
         </div>
 
         {/* Footer */}

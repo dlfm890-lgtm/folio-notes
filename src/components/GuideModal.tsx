@@ -188,8 +188,8 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         summary: '카드 등록 없이 Google 계정만으로 AI 요약·받아쓰기·마인드맵·PDF 정밀 변환을 모두 켤 수 있습니다.',
         steps: [
           'Google AI Studio(aistudio.google.com/apikey) 접속 후 Google 로그인',
-          '파란 [Create API key] 클릭 → 생성된 AIza... 키 복사',
-          `Folio 설정(${mod}+,) → Gemini API Key에 붙여넣기 → [연결 테스트] 후 저장`,
+          '오른쪽 위 파란 [Get API key] 또는 [Create API key] 클릭 → AIza... 키 복사',
+          `좌측 하단 ⚙️ 아이콘(단축키 ${mod}+,) → [Gemini API Key] 칸에 붙여넣기 → [연결 테스트]로 "연결됨" 확인 후 [설정 저장]`,
         ],
       },
       {
@@ -199,7 +199,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         summary: '기존에 쓰는 OpenAI/Claude 계정과 Antigravity·Cursor 등 외부 AI를 원클릭으로 연결합니다.',
         steps: [
           'API 키 입력 또는 PC에 설치된 codex / claude CLI 자동 감지 사용',
-          `좌측 하단 🤖 아이콘(${mod}+Shift+A) → [✨ 모두 자동 연결]로 18종 MCP 도구 즉시 연동`,
+          `좌측 하단 🤖 아이콘(단축키 ${mod}+Shift+A) → [감지된 에이전트 전체 연결]로 18종 MCP 도구 즉시 연동`,
         ],
       },
 
@@ -211,7 +211,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         badge: '2-Pass 보정',
         summary: '말하면 실시간으로 적히고, 녹음이 끝나면 원본 음성 파일과 AI 핵심 요약이 함께 저장됩니다.',
         steps: [
-          `상단 [받아쓰기](${mod}+Shift+D) 버튼을 눌러 녹음 시작`,
+          `상단 [받아쓰기] 버튼을 눌러 녹음 시작 (단축키 ${mod}+Shift+D)`,
           '말하는 내용이 커서 위치에 실시간 입력되며, 종료 시 오디오 플레이어 + AI 요약 자동 첨부',
         ],
         tip: `설정(${mod}+,)에서 음성 엔진을 Gemini 또는 OpenAI Whisper로 선택하면 한국어 정확도가 크게 높아집니다.`,

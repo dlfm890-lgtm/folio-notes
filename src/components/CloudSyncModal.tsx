@@ -149,7 +149,13 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       setStatus(updated);
       setMessage({ kind: 'ok', text: res.message });
     } catch (err: any) {
-      setMessage({ kind: 'err', text: err?.message || 'Git 동기화 실패' });
+      setMessage({
+        kind: 'err',
+        text:
+          String(err?.message || '')
+            .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '')
+            .trim() || 'Git 동기화 실패',
+      });
     } finally {
       setBusyAction(null);
     }
@@ -198,7 +204,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
       onClick={onClose}
     >
       <div

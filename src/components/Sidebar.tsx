@@ -37,6 +37,7 @@ import {
   ArrowUp,
   ArrowDown,
   Home,
+  Settings,
 } from 'lucide-react';
 import { CloudStatus, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from '../types';
 import { THEME_PRESETS } from '../constants/presets';
@@ -60,6 +61,7 @@ interface SidebarProps {
   onOpenCloudSync: () => void;
   onPullCloud: () => void;
   onOpenGuide: () => void;
+  onOpenSettings: () => void;
   onOpenAgentBridge: () => void;
   updateInfo: UpdateCheckResult | null;
   checkingUpdate: boolean;
@@ -113,6 +115,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenCloudSync,
   onPullCloud,
   onOpenGuide,
+  onOpenSettings,
   onOpenAgentBridge,
   updateInfo,
   checkingUpdate,
@@ -1082,7 +1085,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onPullCloud}
             className="flex items-center justify-center gap-1 py-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-primary)]/70 transition-all"
-            data-tip="클라우드에서 최신 노트 불러오기"
+            data-tip="클라우드 · GitHub 안전 동기화"
             data-tip-align="right"
           >
             <Download size={12} className="text-emerald-500" />
@@ -1547,7 +1550,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {/* 1-Row Utility Icon Dock */}
-        <div className="grid grid-cols-5 gap-1">
+        <div className="grid grid-cols-6 gap-1">
           <button
             type="button"
             onClick={onOpenCloudSync}
@@ -1574,6 +1577,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : ''
               }
             />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="flex items-center justify-center py-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            data-tip={`AI · 받아쓰기 설정 (${fmtShortcut('Cmd+,')})`}
+            data-tip-pos="top"
+          >
+            <Settings size={15} />
           </button>
 
           <button

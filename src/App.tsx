@@ -147,10 +147,16 @@ export const App: React.FC = () => {
     blockBaseText: string;
   } | null>(null);
 
-  const showToast = useCallback((message: string) => {
+  const showToast = useCallback((message: string, durationMs = 2600) => {
     setToast(message);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 2600);
+    toastTimerRef.current = setTimeout(() => setToast(null), durationMs);
+  }, []);
+
+  const formatIpcError = useCallback((err: any, fallback: string) => {
+    const raw = String(err?.message || '').trim();
+    if (!raw) return fallback;
+    return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '') || fallback;
   }, []);
 
   // Load initial vault & pages
@@ -248,15 +254,15 @@ export const App: React.FC = () => {
   const handlePullCloud = useCallback(async () => {
     try {
       if (cloudStatus?.gitRemote) {
-        showToast('GitHub에서 최신 노트를 불러오는 중...');
-        const res = await storage.syncGit(cloudStatus.gitRemote, 'pull');
+        showToast('GitHub와 안전하게 양방향 동기화 중...');
+        const res = await storage.syncGit(cloudStatus.gitRemote, 'sync');
         setPages(res.pages);
         if (res.folders) setFolders(res.folders);
         setActivePageId((curId) => {
           if (curId && res.pages.some((p) => p.id === curId && !p.isTrashed)) return curId;
           return res.pages.find((p) => !p.isTrashed)?.id || null;
         });
-        showToast(res.message);
+        showToast(res.message, (res as any).conflictCopies?.length ? 5200 : 3200);
         return;
       }
       if (cloudStatus && cloudStatus.activeProvider !== 'local') {
@@ -269,10 +275,10 @@ export const App: React.FC = () => {
       }
       setCloudOpen(true);
     } catch (err: any) {
-      showToast(err?.message || '클라우드 불러오기 실패');
+      showToast(formatIpcError(err, '클라우드 동기화 실패'), 4800);
       setCloudOpen(true);
     }
-  }, [cloudStatus, showToast]);
+  }, [cloudStatus, showToast, formatIpcError]);
 
   // Watch external .md file changes in the Vault folder
   useEffect(() => {
@@ -731,12 +737,17 @@ export const App: React.FC = () => {
         const res = await storage.deleteFolder(relativePath);
         setFolders(res.folders);
         setPages(res.pages);
-        showToast(`폴더가 삭제되었습니다 (내부 노트는 휴지통으로 이동).`);
+        showToast('폴더가 삭제되었습니다 (내부 노트·첨부파일은 휴지통에 안전 보관됨).');
       } catch (err: any) {
-        showToast(err?.message || '폴더를 삭제할 수 없습니다.');
+        const cleanMsg = formatIpcError(err, '파일을 휴지통으로 옮기지 못해 폴더 삭제를 취소했습니다.');
+        showToast(`⚠️ ${cleanMsg}`, 5500);
+        // Browser fallback alert when running outside Electron native dialog
+        if (!window.folio) {
+          window.alert(`폴더 삭제 취소됨\n\n${cleanMsg}`);
+        }
       }
     },
-    [showToast]
+    [showToast, formatIpcError]
   );
 
   const handleChooseVault = useCallback(async () => {
@@ -1376,6 +1387,7 @@ export const App: React.FC = () => {
           onOpenCloudSync={() => setCloudOpen(true)}
           onPullCloud={handlePullCloud}
           onOpenGuide={() => setGuideOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
           onOpenAgentBridge={() => setAgentBridgeOpen(true)}
           updateInfo={updateInfo}
           checkingUpdate={checkingUpdate}

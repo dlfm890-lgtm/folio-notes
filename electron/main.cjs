@@ -40,6 +40,8 @@ const {
   listGitCommitsForFile,
   readFileAtGitCommit,
 } = require('./modules/gitHistory.cjs');
+const { syncVaultGitSafely } = require('./modules/gitSync.cjs');
+const { deleteFolderToTrashAtomically } = require('./modules/folderTrash.cjs');
 
 const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production' && !!process.env.VITE_DEV_SERVER_URL;
 
@@ -570,23 +572,6 @@ function copyDirectoryMerge(srcDir, destDir, overwriteExisting = false) {
       console.error('Skipped file during vault merge:', src, err?.message);
     }
   }
-}
-
-function runGit(args, cwd) {
-  return new Promise((resolve, reject) => {
-    const gitBin = findBinary('git') || (process.platform === 'win32' ? 'git' : '/usr/bin/git');
-    execFile(
-      gitBin,
-      args,
-      { cwd, env: { ...process.env, PATH: getExtendedPath() }, timeout: 60000, windowsHide: true },
-      (err, stdout, stderr) => {
-        if (err) {
-          return reject(new Error((stderr || stdout || err.message).trim()));
-        }
-        resolve((stdout || '').trim());
-      }
-    );
-  });
 }
 
 const lastSnapshotTime = new Map();
@@ -1984,49 +1969,31 @@ ipcMain.handle('vault:moveFolder', (_e, { sourcePath, targetParentPath }) => {
   return { folders: listAllFolders(), pages: listAllPages() };
 });
 
-ipcMain.handle('vault:deleteFolder', (_e, relativePath) => {
+ipcMain.handle('vault:deleteFolder', async (_e, relativePath) => {
   const fullPath = resolveExistingVaultSubpath(relativePath);
   if (!fullPath || !fs.existsSync(fullPath)) {
     throw new Error('삭제할 폴더를 찾을 수 없습니다.');
   }
-  // Safety guard: never delete the vault root itself
-  if (path.resolve(fullPath) === path.resolve(config.vaultPath)) {
-    throw new Error('루트 보관함 폴더는 삭제할 수 없습니다.');
-  }
-  // Move .md files to .trash AND preserve all non-.md files (images/PDFs/attachments) in .trash/_deleted_files/
-  const trashDir = path.join(config.vaultPath, '.trash');
-  const folderStamp = `${Date.now()}_${sanitizeFilename(path.basename(fullPath))}`;
-  const filesTrashBase = path.join(trashDir, '_deleted_files', folderStamp);
-  fs.mkdirSync(trashDir, { recursive: true });
-  const moveAllToTrash = (dir, relSub = '') => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, entry.name);
-      const nextRel = relSub ? path.join(relSub, entry.name) : entry.name;
-      if (entry.isDirectory()) {
-        moveAllToTrash(p, nextRel);
-      } else if (entry.isFile() && entry.name.endsWith('.md')) {
-        try {
-          const dest = uniqueFilePath(trashDir, path.basename(entry.name, '.md'));
-          fs.copyFileSync(p, dest);
-          fs.unlinkSync(p);
-        } catch (err) {
-          console.error('Failed to move md to trash:', err);
-        }
-      } else if (entry.isFile()) {
-        try {
-          const destFile = path.join(filesTrashBase, nextRel);
-          fs.mkdirSync(path.dirname(destFile), { recursive: true });
-          fs.copyFileSync(p, destFile);
-          fs.unlinkSync(p);
-        } catch (err) {
-          console.error('Failed to preserve non-md file in trash:', err);
-        }
-      }
-    }
-  };
   lastSelfWriteAt = Date.now();
-  moveAllToTrash(fullPath);
-  fs.rmSync(fullPath, { recursive: true, force: true });
+  try {
+    deleteFolderToTrashAtomically({
+      fullPath,
+      vaultPath: config.vaultPath,
+    });
+  } catch (err) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      await dialog
+        .showMessageBox(mainWindow, {
+          type: 'warning',
+          title: '폴더 삭제 취소됨',
+          message: '데이터 보호를 위해 폴더 삭제를 취소했습니다.',
+          detail: String(err?.message || err),
+          buttons: ['확인'],
+        })
+        .catch(() => {});
+    }
+    throw err;
+  }
   return { folders: listAllFolders(), pages: listAllPages() };
 });
 
@@ -2388,66 +2355,6 @@ ipcMain.handle('cloud:connectDrive', async (_e, { targetPath, copyExisting = tru
   };
 });
 
-async function ensureGitIdentity(cwd) {
-  try {
-    const name = await runGit(['config', 'user.name'], cwd);
-    if (!name) throw new Error('empty');
-  } catch {
-    await runGit(['config', 'user.name', 'Folio User'], cwd);
-  }
-  try {
-    const email = await runGit(['config', 'user.email'], cwd);
-    if (!email) throw new Error('empty');
-  } catch {
-    await runGit(['config', 'user.email', 'folio@local.invalid'], cwd);
-  }
-}
-
-async function detectRemoteBranch(cwd) {
-  for (const branch of ['main', 'master']) {
-    try {
-      await runGit(['rev-parse', '--verify', `refs/remotes/origin/${branch}`], cwd);
-      return branch;
-    } catch {
-      // try next
-    }
-  }
-  try {
-    const refs = await runGit(['for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin/'], cwd);
-    const first = refs
-      .split('\n')
-      .map((s) => s.trim())
-      .find((s) => s && s !== 'origin/HEAD');
-    if (first) return first.replace(/^origin\//, '');
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-const STARTER_FILENAMES = new Set([
-  'Folio 시작 가이드.md',
-  '빠른 메모 & 아이디어.md',
-  '개인 프로젝트 & 할 일.md',
-  '주간 독서 노트 정리.md',
-  '운동 루틴 계획 세우기.md',
-  '여행 체크리스트 작성.md',
-  '개인 지식 보관함 세팅.md',
-]);
-
-function isOnlyStarterVault(dirPath) {
-  if (!fs.existsSync(dirPath)) return true;
-  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-  for (const e of entries) {
-    if (e.name.startsWith('.') || e.name === '_assets') continue;
-    if (e.isDirectory()) return false;
-    if (e.isFile() && e.name.endsWith('.md') && !STARTER_FILENAMES.has(e.name.normalize('NFC'))) {
-      return false;
-    }
-  }
-  return true;
-}
-
 ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl, mode = 'sync' }) => {
   const cwd = config.vaultPath;
   const trimmedUrl = (remoteUrl ?? config.cloud?.gitRemote ?? '').trim();
@@ -2456,129 +2363,15 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl, mode = 'sync' }) => {
     saveConfig();
   }
 
-  const isFreshGitRepo = !fs.existsSync(path.join(cwd, '.git'));
-  const localOnlyStarter = isOnlyStarterVault(cwd);
-
-  if (isFreshGitRepo) {
-    await runGit(['init'], cwd);
-    const gitignorePath = path.join(cwd, '.gitignore');
-    if (!fs.existsSync(gitignorePath)) {
-      fs.writeFileSync(gitignorePath, '.DS_Store\n.history/\n', 'utf-8');
-    }
-  }
-
-  await ensureGitIdentity(cwd);
-
-  if (trimmedUrl) {
-    try {
-      await runGit(['remote', 'set-url', 'origin', trimmedUrl], cwd);
-    } catch {
-      await runGit(['remote', 'add', 'origin', trimmedUrl], cwd);
-    }
-  }
-
-  // Pull-only or first-time connect on another computer: fetch remote first!
-  if (trimmedUrl && (mode === 'pull' || isFreshGitRepo)) {
-    try {
-      await runGit(['fetch', 'origin'], cwd);
-    } catch (err) {
-      throw new Error(`원격 저장소 연결 실패 (URL 또는 로그인/권한을 확인하세요): ${err.message}`);
-    }
-
-    const remoteBranch = await detectRemoteBranch(cwd);
-    if (remoteBranch) {
+  const syncRes = await syncVaultGitSafely({
+    cwd,
+    remoteUrl: trimmedUrl,
+    mode: mode === 'pull' ? 'pull' : 'sync',
+    envPath: getExtendedPath(),
+    onBeforeDiskMutation: () => {
       lastSelfWriteAt = Date.now();
-      if (mode === 'pull' || (isFreshGitRepo && localOnlyStarter)) {
-        // Cleanly load the cloud vault from remote branch onto this computer
-        try {
-          await runGit(['checkout', '-B', remoteBranch, `origin/${remoteBranch}`, '--force'], cwd);
-        } catch {
-          await runGit(['reset', '--hard', `origin/${remoteBranch}`], cwd);
-        }
-        const nowIso = new Date().toISOString();
-        config.cloud = { ...(config.cloud || {}), lastGitSyncAt: nowIso };
-        saveConfig();
-        ensureVaultStructure(cwd, true);
-        return {
-          ok: true,
-          message: `GitHub(${remoteBranch})에서 클라우드 노트를 성공적으로 불러왔습니다!`,
-          lastGitSyncAt: nowIso,
-          pages: listAllPages(),
-          folders: listAllFolders(),
-        };
-      }
-
-      // Fresh repo with user's own local notes: commit local, then merge unrelated histories safely
-      await runGit(['add', '-A'], cwd);
-      try {
-        const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
-        await runGit(['commit', '-m', `Folio local backup ${stamp}`], cwd);
-      } catch {
-        // nothing to commit
-      }
-      try {
-        await runGit(['branch', '-M', remoteBranch], cwd);
-      } catch {
-        // ignore
-      }
-      try {
-        await runGit(
-          ['merge', `origin/${remoteBranch}`, '--allow-unrelated-histories', '-X', 'theirs', '--no-edit'],
-          cwd
-        );
-      } catch (err) {
-        throw new Error(`클라우드 노트 병합 중 충돌이 발생했습니다: ${err.message}`);
-      }
-    } else if (mode === 'pull') {
-      throw new Error('원격 GitHub 저장소가 비어 있어 불러올 노트가 없습니다.');
-    }
-  }
-
-  // Standard two-way sync
-  await runGit(['add', '-A'], cwd);
-  try {
-    const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
-    await runGit(['commit', '-m', `Folio sync ${stamp}`], cwd);
-  } catch (err) {
-    const msg = String(err.message || '');
-    if (!msg.includes('nothing to commit') && !msg.includes('커밋할 사항 없음')) {
-      throw err;
-    }
-  }
-
-  let pushSummary = '로컬 Git 커밋 완료';
-  if (trimmedUrl) {
-    try {
-      await runGit(['fetch', 'origin'], cwd);
-    } catch (err) {
-      throw new Error(`원격 저장소 조회 실패: ${err.message}`);
-    }
-
-    const remoteBranch = await detectRemoteBranch(cwd);
-    if (remoteBranch) {
-      lastSelfWriteAt = Date.now();
-      try {
-        await runGit(['pull', '--rebase', 'origin', remoteBranch], cwd);
-      } catch {
-        try {
-          await runGit(['rebase', '--abort'], cwd);
-        } catch {
-          // ignore
-        }
-        await runGit(
-          ['merge', `origin/${remoteBranch}`, '--allow-unrelated-histories', '-X', 'ours', '--no-edit'],
-          cwd
-        );
-      }
-    }
-
-    try {
-      await runGit(['push', '-u', 'origin', 'HEAD'], cwd);
-      pushSummary = 'GitHub 원격 저장소 양방향 동기화 완료';
-    } catch (err) {
-      throw new Error(`Git Push 실패: ${err.message}`);
-    }
-  }
+    },
+  });
 
   const nowIso = new Date().toISOString();
   config.cloud = { ...(config.cloud || {}), lastGitSyncAt: nowIso };
@@ -2587,7 +2380,9 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl, mode = 'sync' }) => {
 
   return {
     ok: true,
-    message: pushSummary,
+    message: syncRes.message,
+    conflictCopies: syncRes.conflictCopies || [],
+    skippedLargeFiles: syncRes.skippedLargeFiles || [],
     lastGitSyncAt: nowIso,
     pages: listAllPages(),
     folders: listAllFolders(),
