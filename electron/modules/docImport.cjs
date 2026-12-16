@@ -1,5 +1,8 @@
 const fs = require('fs');
 const path = require('path');
+const { inspectPdfBufferSecurity } = require('./pdfSecurity.cjs');
+
+const MAX_PDF_PAGES = 500;
 
 const MAX_ARCHIVE_FILE_BYTES = 80 * 1024 * 1024; // 80 MB input archive cap
 const MAX_ZIP_ENTRIES = 1500;
@@ -347,11 +350,45 @@ async function extractPdfMarkdown(filePath) {
   if (st.size > MAX_ARCHIVE_FILE_BYTES) {
     throw new Error(`PDF 파일 용량이 너무 큽니다 (최대 80MB 허용, 현재 ${(st.size / 1048576).toFixed(1)}MB).`);
   }
-  const { extractText, getDocumentProxy } = await import('unpdf');
   const buf = fs.readFileSync(filePath);
-  const pdf = await getDocumentProxy(new Uint8Array(buf));
-  const { text } = await extractText(pdf, { mergePages: true });
-  const raw = String(text || '').replace(/\r\n/g, '\n');
+  const scan = inspectPdfBufferSecurity(buf);
+  if (!scan.safe) {
+    throw new Error(`악성 의심 PDF 차단됨: ${scan.criticalFindings.join(', ')}`);
+  }
+
+  const { extractText, getDocumentProxy } = await import('unpdf');
+  const pdf = await getDocumentProxy(new Uint8Array(buf), {
+    isEvalSupported: false,
+    disableFontFace: true,
+    useSystemFonts: false,
+  });
+
+  let raw = '';
+  let truncatedPagesNote = '';
+  try {
+    const totalPages = Number(pdf.numPages) || 0;
+    if (totalPages <= MAX_PDF_PAGES) {
+      const { text } = await extractText(pdf, { mergePages: true });
+      raw = String(text || '').replace(/\r\n/g, '\n');
+    } else {
+      const pageTexts = [];
+      for (let i = 1; i <= MAX_PDF_PAGES; i++) {
+        const page = await pdf.getPage(i);
+        const tc = await page.getTextContent();
+        const pageStr = (tc.items || [])
+          .map((item) => (typeof item.str === 'string' ? item.str : ''))
+          .join(' ');
+        if (pageStr.trim()) pageTexts.push(pageStr);
+        if (typeof page.cleanup === 'function') page.cleanup();
+      }
+      raw = pageTexts.join('\n\n');
+      truncatedPagesNote = `\n\n*(보안 및 메모리 보호를 위해 전체 ${totalPages}페이지 중 앞 ${MAX_PDF_PAGES}페이지만 추출했습니다.)*`;
+    }
+  } finally {
+    if (pdf && typeof pdf.destroy === 'function') {
+      await pdf.destroy().catch(() => {});
+    }
+  }
   const lines = raw.split('\n');
   const blocks = [];
   let currentPara = '';
@@ -399,7 +436,7 @@ async function extractPdfMarkdown(filePath) {
     }
   }
   flushPara();
-  return blocks.join('\n\n');
+  return `${blocks.join('\n\n')}${truncatedPagesNote}`;
 }
 
 module.exports = {
