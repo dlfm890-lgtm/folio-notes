@@ -168,6 +168,9 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({
                   <input
                     type={showGeminiKey ? 'text' : 'password'}
                     value={form.geminiApiKey}
+                    onFocus={(e) => {
+                      if (e.currentTarget.value.includes('••••••••')) e.currentTarget.select();
+                    }}
                     onChange={(e) => setForm({ ...form, geminiApiKey: e.target.value })}
                     placeholder={
                       settings.detected?.hasEnvGeminiKey
@@ -316,6 +319,9 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({
                 <input
                   type={showOpenAIKey ? 'text' : 'password'}
                   value={form.openaiApiKey}
+                  onFocus={(e) => {
+                    if (e.currentTarget.value.includes('••••••••')) e.currentTarget.select();
+                  }}
                   onChange={(e) => setForm({ ...form, openaiApiKey: e.target.value })}
                   placeholder={
                     settings.detected?.hasEnvOpenAIKey
@@ -446,6 +452,9 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({
                   <input
                     type={showClaudeKey ? 'text' : 'password'}
                     value={form.claudeApiKey || ''}
+                    onFocus={(e) => {
+                      if (e.currentTarget.value.includes('••••••••')) e.currentTarget.select();
+                    }}
                     onChange={(e) => setForm({ ...form, claudeApiKey: e.target.value })}
                     placeholder={
                       settings.detected?.hasEnvClaudeKey

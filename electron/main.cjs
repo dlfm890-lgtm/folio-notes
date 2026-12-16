@@ -23,6 +23,13 @@ const { pathToFileURL } = require('url');
 const matter = require('gray-matter');
 const {
   isPathInsideVault,
+  isSamePhysicalFile,
+  isSafeAssetToOpenDirectly,
+  maskAISettingsForRenderer,
+  mergeIncomingAISettings,
+  verifyConstantTimeToken,
+  isValidLocalBridgeHost,
+  sanitizeCliModelId,
   serializeConfigSecurely,
   deserializeSecretsSecurely,
   installProductionCSP,
@@ -619,14 +626,22 @@ function sanitizeFilename(name) {
 }
 
 function uniqueFilePath(dir, baseName, ignoreFullPath = null) {
+  const isAvailable = (candidate) => {
+    if (candidate === ignoreFullPath) return true;
+    if (!fs.existsSync(candidate)) return true;
+    // Case-insensitive FS (macOS APFS / Windows NTFS) & NFD/NFC check: same physical file!
+    if (ignoreFullPath && isSamePhysicalFile(candidate, ignoreFullPath)) return true;
+    return false;
+  };
+
   let candidate = path.join(dir, `${baseName}.md`);
-  if (candidate === ignoreFullPath || !fs.existsSync(candidate)) {
+  if (isAvailable(candidate)) {
     return candidate;
   }
   let counter = 2;
   while (true) {
     candidate = path.join(dir, `${baseName} (${counter}).md`);
-    if (candidate === ignoreFullPath || !fs.existsSync(candidate)) {
+    if (isAvailable(candidate)) {
       return candidate;
     }
     counter += 1;
@@ -637,7 +652,28 @@ function writeMarkdownFile(filePath, frontmatter, content) {
   lastSelfWriteAt = Date.now();
   const cleanFm = JSON.parse(JSON.stringify(frontmatter));
   const output = matter.stringify(content || '', cleanFm);
-  fs.writeFileSync(filePath, output, 'utf-8');
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(filePath)}.folio-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.tmp`
+  );
+  try {
+    fs.writeFileSync(tmpPath, output, 'utf-8');
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore temp cleanup error
+    }
+    // Fallback on Windows/cloud virtual drives where atomic rename over locked file raises EPERM/EACCES
+    if (err && (err.code === 'EPERM' || err.code === 'EACCES' || err.code === 'EXDEV')) {
+      fs.writeFileSync(filePath, output, 'utf-8');
+      return;
+    }
+    throw err;
+  }
 }
 
 function startVaultWatcher() {
@@ -1130,19 +1166,40 @@ function savePageToDisk(page) {
     throw new Error('보안 오류: 보관함 외부 경로에는 저장할 수 없습니다.');
   }
 
-  writeMarkdownFile(targetPath, frontmatter, page.content || '');
-  savePageSnapshot(page, false);
-
-  if (
+  // Detect case-only or NFD/NFC rename pointing to the exact same physical inode BEFORE writing!
+  const samePhysicalBeforeWrite =
     existingPath &&
     existingPath !== targetPath &&
     isPathInsideVault(existingPath, config.vaultPath) &&
-    fs.existsSync(existingPath)
-  ) {
+    isSamePhysicalFile(existingPath, targetPath);
+
+  if (samePhysicalBeforeWrite) {
+    // Two-step rename updates filename casing/NFC cleanly on APFS & NTFS without unlinking our own note!
     try {
-      fs.unlinkSync(existingPath);
-    } catch (err) {
-      console.error('Failed to remove old renamed file:', err);
+      const hopTmp = `${existingPath}.casehop-${Date.now()}.tmp`;
+      fs.renameSync(existingPath, hopTmp);
+      fs.renameSync(hopTmp, targetPath);
+    } catch {
+      // If rename hop is skipped by cloud provider, writeMarkdownFile still updates the file in place
+    }
+    writeMarkdownFile(targetPath, frontmatter, page.content || '');
+    savePageSnapshot(page, false);
+  } else {
+    writeMarkdownFile(targetPath, frontmatter, page.content || '');
+    savePageSnapshot(page, false);
+
+    if (
+      existingPath &&
+      existingPath !== targetPath &&
+      isPathInsideVault(existingPath, config.vaultPath) &&
+      fs.existsSync(existingPath) &&
+      !isSamePhysicalFile(existingPath, targetPath)
+    ) {
+      try {
+        fs.unlinkSync(existingPath);
+      } catch (err) {
+        console.error('Failed to remove old renamed file:', err);
+      }
     }
   }
 
@@ -1156,21 +1213,21 @@ function savePageToDisk(page) {
 
 // ================= AI & TRANSCRIPTION ENGINES =================
 
-async function getGoogleGenAIClient(apiVersion) {
+async function getGoogleGenAIClient(apiVersion, aiCfg = config.ai) {
   const apiKey =
-    (config.ai?.geminiApiKey || '').trim() ||
+    (aiCfg?.geminiApiKey || '').trim() ||
     process.env.GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY;
   if (!apiKey) {
-    throw new Error('Gemini API 키가 설정되지 않았습니다. 우측 상단 AI 설정(⚙️)에서 Gemini API 키를 입력해 주세요.');
+    throw new Error('Gemini API 키가 설정되지 않았습니다. AI 설정(⚙️)에서 Gemini API 키를 입력해 주세요.');
   }
   const { GoogleGenAI } = await import('@google/genai');
   return new GoogleGenAI(apiVersion ? { apiKey, apiVersion } : { apiKey });
 }
 
-async function runGeminiAI({ prompt, context, pageTitle, model }) {
-  const ai = await getGoogleGenAIClient();
-  const preferred = model || config.ai?.geminiModel || 'gemini-3.5-flash-lite';
+async function runGeminiAI({ prompt, context, pageTitle, model, aiCfg = config.ai }) {
+  const ai = await getGoogleGenAIClient(undefined, aiCfg);
+  const preferred = model || aiCfg?.geminiModel || 'gemini-3.5-flash-lite';
   const fallbackPool = [
     preferred,
     'gemini-3.5-flash-lite',
@@ -1251,7 +1308,7 @@ function spawnCli(binPath, args, opts = {}) {
   });
 }
 
-function runCodexCLI({ prompt, context, pageTitle, model }) {
+function runCodexCLI({ prompt, context, pageTitle, model, aiCfg = config.ai }) {
   return new Promise((resolve, reject) => {
     const codexBin = findBinary('codex');
     if (!codexBin) {
@@ -1280,7 +1337,7 @@ function runCodexCLI({ prompt, context, pageTitle, model }) {
       config.vaultPath || process.cwd(),
     ];
 
-    const selectedModel = (model || config.ai?.codexModel || '').trim();
+    const selectedModel = sanitizeCliModelId(model || aiCfg?.codexModel || '');
     if (selectedModel) {
       args.push('-m', selectedModel);
     }
@@ -1353,12 +1410,12 @@ function runCodexCLI({ prompt, context, pageTitle, model }) {
   });
 }
 
-async function runOpenAIAPI({ prompt, context, pageTitle, model }) {
-  const apiKey = (config.ai?.openaiApiKey || '').trim() || process.env.OPENAI_API_KEY;
+async function runOpenAIAPI({ prompt, context, pageTitle, model, aiCfg = config.ai }) {
+  const apiKey = (aiCfg?.openaiApiKey || '').trim() || process.env.OPENAI_API_KEY;
   if (!apiKey) {
     throw new Error('OpenAI API 키가 설정되지 않았습니다. AI 설정(⚙️)에서 OpenAI API 키를 입력하거나 Codex CLI 모드를 선택해 주세요.');
   }
-  const targetModel = (model || config.ai?.codexModel || 'gpt-4.1').trim();
+  const targetModel = sanitizeCliModelId(model || aiCfg?.codexModel || 'gpt-4.1') || 'gpt-4.1';
   const userMsg = context
     ? `[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[사용자 요청]:\n${prompt}`
     : prompt;
@@ -1393,7 +1450,7 @@ async function runOpenAIAPI({ prompt, context, pageTitle, model }) {
   return { text, modelUsed: targetModel, provider: 'codex' };
 }
 
-function runClaudeCLI({ prompt, context, pageTitle, model }) {
+function runClaudeCLI({ prompt, context, pageTitle, model, aiCfg = config.ai, disableToolsFlag = true }) {
   return new Promise((resolve, reject) => {
     const claudeBin = findBinary('claude');
     if (!claudeBin) {
@@ -1404,8 +1461,12 @@ function runClaudeCLI({ prompt, context, pageTitle, model }) {
       );
     }
 
+    // Isolate note Q&A from bash/file-edit tools to prevent untrusted document prompt injection
     const args = ['-p', '--output-format', 'text'];
-    const selectedModel = (model || config.ai?.claudeModel || '').trim();
+    if (disableToolsFlag) {
+      args.push('--tools', '');
+    }
+    const selectedModel = sanitizeCliModelId(model || aiCfg?.claudeModel || '');
     if (selectedModel) {
       args.push('--model', selectedModel);
     }
@@ -1449,6 +1510,12 @@ function runClaudeCLI({ prompt, context, pageTitle, model }) {
         });
       }
       const errMsg = (stderr || stdout || `exit code ${code}`).trim().slice(0, 400);
+      if (disableToolsFlag && /unknown option.*--tools/i.test(errMsg)) {
+        runClaudeCLI({ prompt, context, pageTitle, model, aiCfg, disableToolsFlag: false })
+          .then(resolve)
+          .catch(reject);
+        return;
+      }
       reject(new Error(`Claude CLI 오류: ${errMsg}`));
     });
 
@@ -1458,14 +1525,16 @@ function runClaudeCLI({ prompt, context, pageTitle, model }) {
   });
 }
 
-async function runClaudeAPI({ prompt, context, pageTitle, model }) {
-  const apiKey = (config.ai?.claudeApiKey || '').trim() || process.env.ANTHROPIC_API_KEY;
+async function runClaudeAPI({ prompt, context, pageTitle, model, aiCfg = config.ai }) {
+  const apiKey = (aiCfg?.claudeApiKey || '').trim() || process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
     throw new Error(
       'Anthropic(Claude) API 키가 설정되지 않았습니다. AI 설정(⚙️)에서 API 키를 입력하거나 Claude CLI 모드를 선택해 주세요.'
     );
   }
-  const targetModel = (model || config.ai?.claudeModel || 'claude-sonnet-4-20250514').trim();
+  const targetModel =
+    sanitizeCliModelId(model || aiCfg?.claudeModel || 'claude-sonnet-4-20250514') ||
+    'claude-sonnet-4-20250514';
   const userMsg = context
     ? `[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[사용자 요청]:\n${prompt}`
     : prompt;
@@ -1680,6 +1749,16 @@ function createWindow() {
     }
     return { action: 'deny' };
   });
+
+  // Prevent top-level navigation hijacking inside Electron BrowserWindow
+  mainWindow.webContents.on('will-navigate', (event, navUrl) => {
+    const allowedDev = isDev && process.env.VITE_DEV_SERVER_URL && navUrl.startsWith(process.env.VITE_DEV_SERVER_URL);
+    if (allowedDev) return;
+    event.preventDefault();
+    if (navUrl.startsWith('http://') || navUrl.startsWith('https://')) {
+      shell.openExternal(navUrl);
+    }
+  });
 }
 
 protocol.registerSchemesAsPrivileged([
@@ -1689,7 +1768,7 @@ protocol.registerSchemesAsPrivileged([
       standard: true,
       secure: true,
       supportFetchAPI: true,
-      bypassCSP: true,
+      bypassCSP: false,
     },
   },
 ]);
@@ -1725,8 +1804,7 @@ app.whenReady().then(() => {
       const url = new URL(request.url);
       const relPath = decodeURIComponent(url.pathname).replace(/^\/+/, '');
       const fullPath = path.resolve(config.vaultPath, relPath);
-      const vaultRoot = path.resolve(config.vaultPath);
-      if (fullPath !== vaultRoot && !fullPath.startsWith(vaultRoot + path.sep)) {
+      if (!isPathInsideVault(fullPath, config.vaultPath)) {
         return new Response('Forbidden', { status: 403 });
       }
       if (!fs.existsSync(fullPath)) {
@@ -1749,6 +1827,12 @@ app.whenReady().then(() => {
         '.pdf': 'application/pdf',
       };
       const contentType = mimeMap[ext] || 'application/octet-stream';
+      const securityHeaders = {
+        'X-Content-Type-Options': 'nosniff',
+        ...(ext === '.svg'
+          ? { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox" }
+          : {}),
+      };
       const stat = fs.statSync(fullPath);
       const fileSize = stat.size;
       const rangeHeader = request.headers.get('range');
@@ -1761,7 +1845,7 @@ app.whenReady().then(() => {
           if (start >= fileSize || start > end) {
             return new Response(null, {
               status: 416,
-              headers: { 'Content-Range': `bytes */${fileSize}` },
+              headers: { 'Content-Range': `bytes */${fileSize}`, ...securityHeaders },
             });
           }
           const chunkSize = end - start + 1;
@@ -1779,6 +1863,7 @@ app.whenReady().then(() => {
               'Content-Length': String(chunkSize),
               'Content-Range': `bytes ${start}-${end}/${fileSize}`,
               'Accept-Ranges': 'bytes',
+              ...securityHeaders,
             },
           });
         }
@@ -1791,6 +1876,7 @@ app.whenReady().then(() => {
           'Content-Type': contentType,
           'Content-Length': String(fileSize),
           'Accept-Ranges': 'bytes',
+          ...securityHeaders,
         },
       });
     } catch {
@@ -1878,8 +1964,8 @@ ipcMain.handle('vault:chooseFolder', async () => {
 });
 
 ipcMain.handle('vault:openInFinder', async (_e, filePath) => {
-  if (filePath && fs.existsSync(filePath)) {
-    shell.showItemInFolder(filePath);
+  if (filePath && isPathInsideVault(filePath, config.vaultPath) && fs.existsSync(filePath)) {
+    shell.showItemInFolder(path.resolve(filePath));
   } else {
     shell.openPath(config.vaultPath);
   }
@@ -2009,8 +2095,10 @@ ipcMain.handle('vault:openFolderInExplorer', (_e, relativePath) => {
 ipcMain.handle('vault:savePage', (_e, page) => savePageToDisk(page));
 
 ipcMain.handle('vault:deletePagePermanently', (_e, pageId) => {
-  const filePath = findFileById(pageId);
-  if (filePath && fs.existsSync(filePath)) {
+  // Strictly search ONLY inside .trash/ so an ID collision can NEVER delete an active vault note!
+  const trashDir = path.join(config.vaultPath, '.trash');
+  const filePath = findFileByIdInDir(trashDir, pageId, false);
+  if (filePath && isPathInsideVault(filePath, trashDir) && fs.existsSync(filePath)) {
     lastSelfWriteAt = Date.now();
     fs.unlinkSync(filePath);
     return true;
@@ -2083,6 +2171,11 @@ ipcMain.handle('vault:importMarkdown', async () => {
       const raw = fs.readFileSync(srcPath, 'utf-8');
       const parsed = matter(raw);
       const data = parsed.data || {};
+      const yamlMeta = {};
+      for (const [k, v] of Object.entries(data)) {
+        if (KNOWN_FM_KEYS.has(k) || v === undefined || v === null) continue;
+        yamlMeta[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
+      }
       const fallbackTitle = path.basename(srcPath, path.extname(srcPath));
       const nowIso = new Date().toISOString();
       const page = {
@@ -2098,6 +2191,7 @@ ipcMain.handle('vault:importMarkdown', async () => {
         type: data.type === 'database' ? 'database' : 'page',
         dbSchema: data.dbSchema,
         props: data.props,
+        yamlMeta: Object.keys(yamlMeta).length > 0 ? yamlMeta : undefined,
         content: parsed.content.replace(/^\n/, ''),
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -2153,8 +2247,7 @@ ipcMain.handle('ai:getSettings', () => {
     saveConfig();
   }
   return {
-    ...DEFAULT_AI_CONFIG,
-    ...(config.ai || {}),
+    ...maskAISettingsForRenderer({ ...DEFAULT_AI_CONFIG, ...(config.ai || {}) }),
     detected: {
       codexPath,
       geminiCliPath,
@@ -2167,15 +2260,10 @@ ipcMain.handle('ai:getSettings', () => {
 });
 
 ipcMain.handle('ai:saveSettings', (_e, nextAI) => {
-  const { detected: _d, ...clean } = nextAI || {};
-  config.ai = {
-    ...DEFAULT_AI_CONFIG,
-    ...(config.ai || {}),
-    ...clean,
-  };
+  config.ai = mergeIncomingAISettings(config.ai, nextAI, DEFAULT_AI_CONFIG);
   saveConfig();
   return {
-    ...config.ai,
+    ...maskAISettingsForRenderer(config.ai),
     detected: {
       codexPath: findBinary('codex'),
       geminiCliPath: findBinary('gemini'),
@@ -2229,48 +2317,44 @@ ipcMain.handle('ai:transcribe', async (_e, payload) => {
 
 ipcMain.handle('ai:test', async (_e, payload) => {
   const { provider, tempSettings } = payload || {};
-  const prevAI = { ...config.ai };
-  if (tempSettings) {
-    config.ai = { ...DEFAULT_AI_CONFIG, ...config.ai, ...tempSettings };
-  }
+  // Isolated snapshot: NEVER mutate global config.ai during async network calls!
+  const testAICfg = tempSettings
+    ? mergeIncomingAISettings(config.ai, tempSettings, DEFAULT_AI_CONFIG)
+    : { ...DEFAULT_AI_CONFIG, ...(config.ai || {}) };
   const started = Date.now();
-  try {
-    if (provider === 'codex') {
-      const mode = config.ai?.codexMode || 'cli';
-      const res =
-        mode === 'cli'
-          ? await runCodexCLI({ prompt: 'Reply with only: OK' })
-          : await runOpenAIAPI({ prompt: 'Reply with only: OK' });
-      return {
-        ok: true,
-        provider: 'codex',
-        modelUsed: res.modelUsed,
-        ms: Date.now() - started,
-      };
-    }
-    if (provider === 'claude') {
-      const mode = config.ai?.claudeMode || 'api';
-      const res =
-        mode === 'cli'
-          ? await runClaudeCLI({ prompt: 'Reply with only: OK' })
-          : await runClaudeAPI({ prompt: 'Reply with only: OK' });
-      return {
-        ok: true,
-        provider: 'claude',
-        modelUsed: res.modelUsed,
-        ms: Date.now() - started,
-      };
-    }
-    const res = await runGeminiAI({ prompt: 'Reply with only: OK' });
+  if (provider === 'codex') {
+    const mode = testAICfg.codexMode || 'cli';
+    const res =
+      mode === 'cli'
+        ? await runCodexCLI({ prompt: 'Reply with only: OK', aiCfg: testAICfg })
+        : await runOpenAIAPI({ prompt: 'Reply with only: OK', aiCfg: testAICfg });
     return {
       ok: true,
-      provider: 'gemini',
+      provider: 'codex',
       modelUsed: res.modelUsed,
       ms: Date.now() - started,
     };
-  } finally {
-    config.ai = prevAI;
   }
+  if (provider === 'claude') {
+    const mode = testAICfg.claudeMode || 'api';
+    const res =
+      mode === 'cli'
+        ? await runClaudeCLI({ prompt: 'Reply with only: OK', aiCfg: testAICfg })
+        : await runClaudeAPI({ prompt: 'Reply with only: OK', aiCfg: testAICfg });
+    return {
+      ok: true,
+      provider: 'claude',
+      modelUsed: res.modelUsed,
+      ms: Date.now() - started,
+    };
+  }
+  const res = await runGeminiAI({ prompt: 'Reply with only: OK', aiCfg: testAICfg });
+  return {
+    ok: true,
+    provider: 'gemini',
+    modelUsed: res.modelUsed,
+    ms: Date.now() - started,
+  };
 });
 
 ipcMain.handle('app:openExternal', async (_e, url) => {
@@ -2688,14 +2772,27 @@ function getAgentBridgeStatusPayload() {
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
-    let body = '';
+    const MAX_BYTES = 2 * 1024 * 1024;
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+
     req.on('data', (chunk) => {
-      body += chunk.toString('utf-8');
-      if (body.length > 2 * 1024 * 1024) {
-        reject(new Error('Payload too large'));
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > MAX_BYTES) {
+        settled = true;
+        req.destroy();
+        reject(new Error('Payload too large (max 2MB)'));
+        return;
       }
+      chunks.push(buf);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const body = Buffer.concat(chunks).toString('utf-8');
       if (!body.trim()) return resolve({});
       try {
         resolve(JSON.parse(body));
@@ -2703,7 +2800,11 @@ function readJsonBody(req) {
         reject(new Error('Invalid JSON body'));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
@@ -2732,25 +2833,42 @@ function startAgentBridgeServer() {
     };
 
     try {
+      // DNS Rebinding protection: accept only localhost / 127.0.0.1 Host headers
+      if (!isValidLocalBridgeHost(req.headers.host)) {
+        return sendJson(403, { error: 'Forbidden Host header' });
+      }
+
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          'Access-Control-Allow-Origin': 'http://127.0.0.1',
+          'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        });
+        return res.end();
+      }
+
       const urlObj = new URL(req.url || '/', `http://127.0.0.1:${desiredPort}`);
       const pathname = urlObj.pathname;
 
-      // Public local health check
+      // Public local health check (redacted: never leak local OS username or vaultPath without auth!)
       if (req.method === 'GET' && pathname === '/api/health') {
         return sendJson(200, {
           ok: true,
           app: 'Folio',
           version: app.getVersion(),
-          vaultPath: config.vaultPath,
         });
       }
 
-      // Live iCalendar feed (accepts token via query ?token=... or Authorization header)
+      // Constant-time token verification (Authorization Bearer header or ?token= for iCal feed)
       const authHeader = req.headers.authorization || '';
       const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       const queryToken = urlObj.searchParams.get('token') || '';
       const expected = config.bridge?.token || '';
-      if (expected && bearer !== expected && queryToken !== expected) {
+      const tokenOk =
+        !expected ||
+        verifyConstantTimeToken(bearer, expected) ||
+        (pathname === '/api/schedule.ics' && verifyConstantTimeToken(queryToken, expected));
+      if (!tokenOk) {
         return sendJson(401, { error: 'Unauthorized: valid Bearer token required' });
       }
 
@@ -3372,7 +3490,15 @@ ipcMain.handle('bridge:exportMcpFile', async () => {
     filters: [{ name: 'JSON', extensions: ['json'] }],
   });
   if (result.canceled || !result.filePath) return false;
-  fs.writeFileSync(result.filePath, `${JSON.stringify(mcpObj, null, 2)}\n`, 'utf-8');
+  fs.writeFileSync(result.filePath, `${JSON.stringify(mcpObj, null, 2)}\n`, {
+    encoding: 'utf-8',
+    mode: 0o600,
+  });
+  try {
+    fs.chmodSync(result.filePath, 0o600);
+  } catch {
+    // Windows chmod best-effort
+  }
   return result.filePath;
 });
 
@@ -3559,10 +3685,14 @@ ipcMain.handle('vault:openAsset', async (_e, relPath) => {
   if (!relPath) return false;
   const clean = String(relPath).replace(/^folio-asset:\/\/local\//, '').replace(/^\/+/, '');
   const fullPath = path.resolve(config.vaultPath, decodeURIComponent(clean));
-  const vaultRoot = path.resolve(config.vaultPath);
-  if (fullPath !== vaultRoot && !fullPath.startsWith(vaultRoot + path.sep)) return false;
+  if (!isPathInsideVault(fullPath, config.vaultPath)) return false;
   if (!fs.existsSync(fullPath)) return false;
-  await shell.openPath(fullPath);
+  // Block 1-click RCE on executable extensions (.command, .app, .sh, .exe, .bat, .ps1, .lnk, etc.)
+  if (isSafeAssetToOpenDirectly(fullPath)) {
+    await shell.openPath(fullPath);
+  } else {
+    shell.showItemInFolder(fullPath);
+  }
   return true;
 });
 
@@ -3571,8 +3701,7 @@ ipcMain.handle('vault:aiRefineDocument', async (_e, payload) => {
   if (!relPath) throw new Error('첨부된 원본 파일 경로가 없습니다.');
   const clean = String(relPath).replace(/^folio-asset:\/\/local\//, '').replace(/^\/+/, '');
   const fullPath = path.resolve(config.vaultPath, decodeURIComponent(clean));
-  const vaultRoot = path.resolve(config.vaultPath);
-  if (fullPath !== vaultRoot && !fullPath.startsWith(vaultRoot + path.sep)) {
+  if (!isPathInsideVault(fullPath, config.vaultPath)) {
     throw new Error('허용되지 않은 파일 경로입니다.');
   }
   if (!fs.existsSync(fullPath)) {

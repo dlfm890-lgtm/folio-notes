@@ -1,6 +1,51 @@
 const fs = require('fs');
 const path = require('path');
 
+const MAX_ARCHIVE_FILE_BYTES = 80 * 1024 * 1024; // 80 MB input archive cap
+const MAX_ZIP_ENTRIES = 1500;
+const MAX_SINGLE_ENTRY_BYTES = 25 * 1024 * 1024; // 25 MB single XML/image entry cap
+const MAX_TOTAL_EXTRACTED_BYTES = 120 * 1024 * 1024; // 120 MB total extracted cap (Zip Bomb guard)
+
+async function openZipArchiveSafely(filePath) {
+  const st = fs.statSync(filePath);
+  if (st.size > MAX_ARCHIVE_FILE_BYTES) {
+    throw new Error(`문서 파일 용량이 너무 큽니다 (최대 80MB 허용, 현재 ${(st.size / 1048576).toFixed(1)}MB).`);
+  }
+  const JSZip = require('jszip');
+  const buf = fs.readFileSync(filePath);
+  const zip = await JSZip.loadAsync(buf);
+  const entryNames = Object.keys(zip.files);
+  if (entryNames.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`압축 문서 내부 항목 수가 비정상적으로 많습니다 (${entryNames.length}개 · Zip Bomb 보호 차단).`);
+  }
+  return { zip, budget: { totalBytes: 0 } };
+}
+
+async function readZipEntrySafely(entry, format, budget) {
+  if (!entry) return format === 'string' ? '' : Buffer.alloc(0);
+  const declaredSize = Number(entry._data && entry._data.uncompressedSize);
+  if (Number.isFinite(declaredSize) && declaredSize > MAX_SINGLE_ENTRY_BYTES) {
+    throw new Error(`문서 내부 단일 항목 크기가 허용 한도(25MB)를 초과했습니다.`);
+  }
+  if (Number.isFinite(declaredSize) && budget.totalBytes + declaredSize > MAX_TOTAL_EXTRACTED_BYTES) {
+    throw new Error(`문서 압축 해제 총량이 허용 한도(120MB)를 초과했습니다 (Zip Bomb 보호 차단).`);
+  }
+  const data = await entry.async(format);
+  const actualBytes = format === 'string' ? Buffer.byteLength(data, 'utf8') : data.length;
+  if (actualBytes > MAX_SINGLE_ENTRY_BYTES) {
+    throw new Error(`문서 내부 단일 항목 크기가 허용 한도(25MB)를 초과했습니다.`);
+  }
+  budget.totalBytes += actualBytes;
+  if (budget.totalBytes > MAX_TOTAL_EXTRACTED_BYTES) {
+    throw new Error(`문서 압축 해제 총량이 허용 한도(120MB)를 초과했습니다 (Zip Bomb 보호 차단).`);
+  }
+  return data;
+}
+
+function sanitizeAltLabel(rawName) {
+  return path.basename(String(rawName || 'image')).replace(/[\[\]()\r\n]/g, '').slice(0, 64) || 'image';
+}
+
 function unescapeXmlEntities(str) {
   return String(str || '')
     .replace(/&lt;/g, '<')
@@ -28,9 +73,7 @@ function buildMarkdownTable(rows) {
 }
 
 async function extractHwpxMarkdown(filePath, vaultPath) {
-  const JSZip = require('jszip');
-  const buf = fs.readFileSync(filePath);
-  const zip = await JSZip.loadAsync(buf);
+  const { zip, budget } = await openZipArchiveSafely(filePath);
   const sectionNames = Object.keys(zip.files)
     .filter((name) => /^Contents\/section\d+\.xml$/i.test(name))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
@@ -53,7 +96,7 @@ async function extractHwpxMarkdown(filePath, vaultPath) {
   const memos = [];
 
   for (const secName of sectionNames) {
-    let xml = await zip.files[secName].async('string');
+    let xml = await readZipEntrySafely(zip.files[secName], 'string', budget);
 
     xml = xml.replace(/<hp:footNote\b[\s\S]*?<\/hp:footNote>/g, (fnXml) => {
       const fnParas = fnXml.match(/<hp:p\b[\s\S]*?<\/hp:p>/g) || [fnXml];
@@ -130,11 +173,11 @@ async function extractHwpxMarkdown(filePath, vaultPath) {
     );
     for (const imgName of imgEntries.slice(0, 12)) {
       try {
-        const imgBuf = await zip.files[imgName].async('nodebuffer');
+        const imgBuf = await readZipEntrySafely(zip.files[imgName], 'nodebuffer', budget);
         const ext = path.extname(imgName).toLowerCase() || '.png';
         const outName = `hwpx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${ext}`;
         fs.writeFileSync(path.join(vaultPath, '_assets', outName), imgBuf);
-        blocks.push(`![${path.basename(imgName)}](_assets/${outName})`);
+        blocks.push(`![${sanitizeAltLabel(imgName)}](_assets/${outName})`);
       } catch {
         // ignore single image extraction error
       }
@@ -145,12 +188,10 @@ async function extractHwpxMarkdown(filePath, vaultPath) {
 }
 
 async function extractDocxMarkdown(filePath, vaultPath) {
-  const JSZip = require('jszip');
-  const buf = fs.readFileSync(filePath);
-  const zip = await JSZip.loadAsync(buf);
+  const { zip, budget } = await openZipArchiveSafely(filePath);
   const docEntry = zip.files['word/document.xml'];
   if (!docEntry) return '';
-  const xml = await docEntry.async('string');
+  const xml = await readZipEntrySafely(docEntry, 'string', budget);
 
   const parseDocxXmlToBlocks = (xmlStr) => {
     const tableMap = new Map();
@@ -237,7 +278,7 @@ async function extractDocxMarkdown(filePath, vaultPath) {
   const footnotesEntry = zip.files['word/footnotes.xml'];
   if (footnotesEntry) {
     try {
-      const fnXml = await footnotesEntry.async('string');
+      const fnXml = await readZipEntrySafely(footnotesEntry, 'string', budget);
       const fnItems = extractWordNotes(fnXml, 'footnote', (id, _a, t) => `[^${id || '?'}]: ${t}`);
       if (fnItems.length > 0) {
         blocks.push('---', '## 각주 (Footnotes)', ...fnItems);
@@ -250,7 +291,7 @@ async function extractDocxMarkdown(filePath, vaultPath) {
   const endnotesEntry = zip.files['word/endnotes.xml'];
   if (endnotesEntry) {
     try {
-      const enXml = await endnotesEntry.async('string');
+      const enXml = await readZipEntrySafely(endnotesEntry, 'string', budget);
       const enItems = extractWordNotes(enXml, 'endnote', (id, _a, t) => `${id || '-'}. ${t}`);
       if (enItems.length > 0) {
         blocks.push('---', '## 미주 (Endnotes)', ...enItems);
@@ -263,7 +304,7 @@ async function extractDocxMarkdown(filePath, vaultPath) {
   const commentsEntry = zip.files['word/comments.xml'];
   if (commentsEntry) {
     try {
-      const cmXml = await commentsEntry.async('string');
+      const cmXml = await readZipEntrySafely(commentsEntry, 'string', budget);
       const cmItems = extractWordNotes(
         cmXml,
         'comment',
@@ -283,11 +324,11 @@ async function extractDocxMarkdown(filePath, vaultPath) {
     );
     for (const imgName of imgEntries.slice(0, 12)) {
       try {
-        const imgBuf = await zip.files[imgName].async('nodebuffer');
+        const imgBuf = await readZipEntrySafely(zip.files[imgName], 'nodebuffer', budget);
         const ext = path.extname(imgName).toLowerCase() || '.png';
         const outName = `docx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${ext}`;
         fs.writeFileSync(path.join(vaultPath, '_assets', outName), imgBuf);
-        blocks.push(`![${path.basename(imgName)}](_assets/${outName})`);
+        blocks.push(`![${sanitizeAltLabel(imgName)}](_assets/${outName})`);
       } catch {
         // ignore single image extraction error
       }
@@ -302,6 +343,10 @@ async function extractDocxMarkdown(filePath, vaultPath) {
  * (powered by official Mozilla PDF.js, replacing unmaintained `pdf-parse`).
  */
 async function extractPdfMarkdown(filePath) {
+  const st = fs.statSync(filePath);
+  if (st.size > MAX_ARCHIVE_FILE_BYTES) {
+    throw new Error(`PDF 파일 용량이 너무 큽니다 (최대 80MB 허용, 현재 ${(st.size / 1048576).toFixed(1)}MB).`);
+  }
   const { extractText, getDocumentProxy } = await import('unpdf');
   const buf = fs.readFileSync(filePath);
   const pdf = await getDocumentProxy(new Uint8Array(buf));

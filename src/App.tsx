@@ -138,6 +138,8 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(true);
 
   const saveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const pendingPagesRef = useRef<Map<string, PageDoc>>(new Map());
+  const inFlightSavesRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusedBlockIdxRef = useRef<number | null>(null);
   const dictationBaseRef = useRef<{
@@ -158,6 +160,97 @@ export const App: React.FC = () => {
     if (!raw) return fallback;
     return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '') || fallback;
   }, []);
+
+  const cancelPendingSave = useCallback((pageId: string) => {
+    const t = saveTimersRef.current.get(pageId);
+    if (t) clearTimeout(t);
+    saveTimersRef.current.delete(pageId);
+    pendingPagesRef.current.delete(pageId);
+    if (saveTimersRef.current.size === 0 && inFlightSavesRef.current.size === 0) {
+      setSaveStatus('saved');
+    }
+  }, []);
+
+  const cancelPendingSavesInFolder = useCallback((folderPrefix: string) => {
+    const norm = folderPrefix.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!norm) return;
+    for (const [id, queuedPage] of pendingPagesRef.current.entries()) {
+      const pf = (queuedPage.folder || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (pf === norm || pf.startsWith(`${norm}/`)) {
+        const t = saveTimersRef.current.get(id);
+        if (t) clearTimeout(t);
+        saveTimersRef.current.delete(id);
+        pendingPagesRef.current.delete(id);
+      }
+    }
+    if (saveTimersRef.current.size === 0 && inFlightSavesRef.current.size === 0) {
+      setSaveStatus('saved');
+    }
+  }, []);
+
+  const flushPendingSaves = useCallback(async () => {
+    const queued = Array.from(pendingPagesRef.current.values());
+    if (queued.length === 0) return;
+    for (const t of saveTimersRef.current.values()) {
+      clearTimeout(t);
+    }
+    saveTimersRef.current.clear();
+    pendingPagesRef.current.clear();
+
+    for (const p of queued) {
+      inFlightSavesRef.current.add(p.id);
+    }
+    try {
+      const savedResults = await Promise.all(
+        queued.map((p) =>
+          storage.savePage(p).catch((err) => {
+            console.error('Failed to flush pending save:', err);
+            return null;
+          })
+        )
+      );
+      const savedMap = new Map(
+        savedResults.filter((s): s is PageDoc => Boolean(s)).map((s) => [s.id, s])
+      );
+      if (savedMap.size > 0) {
+        setPages((prev) =>
+          prev.map((p) => {
+            const s = savedMap.get(p.id);
+            return s
+              ? { ...p, filePath: s.filePath, fileName: s.fileName, updatedAt: s.updatedAt }
+              : p;
+          })
+        );
+      }
+    } finally {
+      for (const p of queued) {
+        inFlightSavesRef.current.delete(p.id);
+      }
+      if (saveTimersRef.current.size === 0 && inFlightSavesRef.current.size === 0) {
+        setSaveStatus('saved');
+      }
+    }
+  }, []);
+
+  // Flush any debounced 600ms edits immediately when window closes or hides
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      void flushPendingSaves();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushPendingSaves();
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onBeforeUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [flushPendingSaves]);
 
   // Load initial vault & pages
   useEffect(() => {
@@ -253,6 +346,7 @@ export const App: React.FC = () => {
 
   const handlePullCloud = useCallback(async () => {
     try {
+      await flushPendingSaves();
       if (cloudStatus?.gitRemote) {
         showToast('GitHub와 안전하게 양방향 동기화 중...');
         const res = await storage.syncGit(cloudStatus.gitRemote, 'sync');
@@ -278,9 +372,9 @@ export const App: React.FC = () => {
       showToast(formatIpcError(err, '클라우드 동기화 실패'), 4800);
       setCloudOpen(true);
     }
-  }, [cloudStatus, showToast, formatIpcError]);
+  }, [cloudStatus, showToast, formatIpcError, flushPendingSaves]);
 
-  // Watch external .md file changes in the Vault folder
+  // Watch external .md file changes in the Vault folder without clobbering active unsaved typing
   useEffect(() => {
     if (!window.folio?.onVaultChanged) return;
     const unsubscribe = window.folio.onVaultChanged(async () => {
@@ -288,7 +382,20 @@ export const App: React.FC = () => {
         storage.listPages(),
         storage.listFolders(),
       ]);
-      setPages(reloaded);
+      setPages((prev) => {
+        if (pendingPagesRef.current.size === 0 && inFlightSavesRef.current.size === 0) {
+          return reloaded;
+        }
+        const prevMap = new Map(prev.map((p) => [p.id, p]));
+        return reloaded.map((diskPage) => {
+          const pending = pendingPagesRef.current.get(diskPage.id);
+          if (pending) return pending;
+          if (inFlightSavesRef.current.has(diskPage.id)) {
+            return prevMap.get(diskPage.id) || diskPage;
+          }
+          return diskPage;
+        });
+      });
       setFolders(reloadedFolders);
     });
     return unsubscribe;
@@ -403,11 +510,15 @@ export const App: React.FC = () => {
     setSaveStatus('saving');
     const existing = saveTimersRef.current.get(pageToSave.id);
     if (existing) clearTimeout(existing);
+    pendingPagesRef.current.set(pageToSave.id, pageToSave);
 
     const timer = setTimeout(async () => {
       saveTimersRef.current.delete(pageToSave.id);
+      const latestQueued = pendingPagesRef.current.get(pageToSave.id) || pageToSave;
+      pendingPagesRef.current.delete(pageToSave.id);
+      inFlightSavesRef.current.add(latestQueued.id);
       try {
-        const saved = await storage.savePage(pageToSave);
+        const saved = await storage.savePage(latestQueued);
         setPages((prev) =>
           prev.map((p) =>
             p.id === saved.id
@@ -416,7 +527,8 @@ export const App: React.FC = () => {
           )
         );
       } finally {
-        if (saveTimersRef.current.size === 0) {
+        inFlightSavesRef.current.delete(latestQueued.id);
+        if (saveTimersRef.current.size === 0 && inFlightSavesRef.current.size === 0) {
           setSaveStatus('saved');
         }
       }
@@ -598,6 +710,8 @@ export const App: React.FC = () => {
 
   const handleTrashPage = useCallback(
     async (page: PageDoc) => {
+      // Cancel any queued 600ms edit timer so it can never resurrect this trashed note!
+      cancelPendingSave(page.id);
       const trashed: PageDoc = {
         ...page,
         isTrashed: true,
@@ -615,7 +729,7 @@ export const App: React.FC = () => {
       });
       showToast('휴지통(.trash)으로 이동했습니다.');
     },
-    [activePageId, showToast]
+    [activePageId, showToast, cancelPendingSave]
   );
 
   const handleRestorePage = useCallback(
@@ -635,11 +749,12 @@ export const App: React.FC = () => {
 
   const handleDeleteForever = useCallback(
     async (pageId: string) => {
+      cancelPendingSave(pageId);
       await storage.deletePagePermanently(pageId);
       setPages((prev) => prev.filter((p) => p.id !== pageId));
       showToast('마크다운 파일이 영구 삭제되었습니다.');
     },
-    [showToast]
+    [showToast, cancelPendingSave]
   );
 
   const handleImportMarkdown = useCallback(async () => {
@@ -679,20 +794,22 @@ export const App: React.FC = () => {
   const handleRenameFolder = useCallback(
     async (oldPath: string, newName: string) => {
       try {
+        await flushPendingSaves();
         const res = await storage.renameFolder(oldPath, newName);
         setFolders(res.folders);
         setPages(res.pages);
         showToast(`폴더 이름이 "${newName}"(으)로 변경되었습니다.`);
       } catch (err: any) {
-        showToast(err?.message || '폴더 이름을 변경할 수 없습니다.');
+        showToast(formatIpcError(err, '폴더 이름을 변경할 수 없습니다.'));
       }
     },
-    [showToast]
+    [showToast, flushPendingSaves, formatIpcError]
   );
 
   const handleMoveFolder = useCallback(
     async (sourcePath: string, targetParentPath: string) => {
       try {
+        await flushPendingSaves();
         const res = await storage.moveFolder(sourcePath, targetParentPath);
         setFolders(res.folders);
         setPages(res.pages);
@@ -702,10 +819,10 @@ export const App: React.FC = () => {
             : `폴더를 최상위(루트)로 꺼냈습니다.`
         );
       } catch (err: any) {
-        showToast(err?.message || '폴더를 이동할 수 없습니다.');
+        showToast(formatIpcError(err, '폴더를 이동할 수 없습니다.'));
       }
     },
-    [showToast]
+    [showToast, flushPendingSaves, formatIpcError]
   );
 
   const handleReorderPage = useCallback(
@@ -734,6 +851,8 @@ export const App: React.FC = () => {
   const handleDeleteFolder = useCallback(
     async (relativePath: string) => {
       try {
+        // Cancel any queued 600ms save timers inside this folder so deleted folders never resurrect!
+        cancelPendingSavesInFolder(relativePath);
         const res = await storage.deleteFolder(relativePath);
         setFolders(res.folders);
         setPages(res.pages);
@@ -747,10 +866,11 @@ export const App: React.FC = () => {
         }
       }
     },
-    [showToast, formatIpcError]
+    [showToast, formatIpcError, cancelPendingSavesInFolder]
   );
 
   const handleChooseVault = useCallback(async () => {
+    await flushPendingSaves();
     const res = await storage.chooseVaultFolder();
     if (!res) return;
     setVaultInfo((prev) => ({
@@ -770,7 +890,7 @@ export const App: React.FC = () => {
     const first = res.pages.find((p) => !p.isTrashed);
     setActivePageId(first?.id || null);
     showToast(`보관함 변경됨: ${res.vaultName}`);
-  }, [showToast]);
+  }, [showToast, flushPendingSaves]);
 
   const handleOpenDailyNote = useCallback(async () => {
     const todayStr = getLocalDateString();

@@ -5,11 +5,25 @@ const path = require('path');
  * Create a timestamped backup copy of an external agent's config file
  * before Folio modifies it, so existing MCP servers can NEVER be lost.
  */
+function writePrivateFile(filePath, content) {
+  fs.writeFileSync(filePath, content, { encoding: 'utf-8', mode: 0o600 });
+  try {
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    // Windows chmod best-effort
+  }
+}
+
 function backupExternalConfig(configPath) {
   if (!fs.existsSync(configPath)) return null;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupPath = `${configPath}.folio-backup-${stamp}.bak`;
   fs.copyFileSync(configPath, backupPath);
+  try {
+    fs.chmodSync(backupPath, 0o600);
+  } catch {
+    // Windows chmod best-effort
+  }
   return backupPath;
 }
 
@@ -42,7 +56,7 @@ function connectAgentConfigSafe(def, bridgeInfo, getNodeBinaryPath) {
       '',
     ].join('\n');
     const nextToml = toml.trimEnd() ? `${toml.trimEnd()}\n${block}` : block.trimStart();
-    fs.writeFileSync(def.configPath, nextToml, 'utf-8');
+    writePrivateFile(def.configPath, nextToml);
     return;
   }
 
@@ -75,7 +89,7 @@ function connectAgentConfigSafe(def, bridgeInfo, getNodeBinaryPath) {
       FOLIO_BRIDGE_TOKEN: bridgeInfo.token,
     },
   };
-  fs.writeFileSync(def.configPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8');
+  writePrivateFile(def.configPath, `${JSON.stringify(parsed, null, 2)}\n`);
 }
 
 function disconnectAgentConfigSafe(def) {
@@ -85,7 +99,7 @@ function disconnectAgentConfigSafe(def) {
     let toml = fs.readFileSync(def.configPath, 'utf-8');
     toml = toml.replace(/\r?\n?\[mcp_servers\.folio\][\s\S]*?(?=\r?\n\[|$)/g, '');
     toml = toml.replace(/\r?\n?\[mcp_servers\.folio\.env\][\s\S]*?(?=\r?\n\[|$)/g, '');
-    fs.writeFileSync(def.configPath, `${toml.trimEnd()}\n`, 'utf-8');
+    writePrivateFile(def.configPath, `${toml.trimEnd()}\n`);
     return;
   }
   const raw = fs.readFileSync(def.configPath, 'utf-8');
@@ -101,7 +115,7 @@ function disconnectAgentConfigSafe(def) {
   if (parsed?.mcpServers?.folio) {
     backupExternalConfig(def.configPath);
     delete parsed.mcpServers.folio;
-    fs.writeFileSync(def.configPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf-8');
+    writePrivateFile(def.configPath, `${JSON.stringify(parsed, null, 2)}\n`);
   }
 }
 
