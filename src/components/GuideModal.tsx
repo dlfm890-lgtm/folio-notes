@@ -256,7 +256,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
       { mac: '⌘ ⇧ F', win: 'Ctrl + Shift + F', desc: '집중 모드 (사이드바 · 상단바 숨기기)' },
       { mac: '⌘ [  /  ⌘ ]', win: 'Ctrl + [  /  ]', desc: '이전 페이지 / 다음 페이지 이동' },
       { mac: '⌘ F', win: 'Ctrl + F', desc: '현재 문서 내 단어 찾기 & 일괄 바꾸기' },
-      { mac: '⌘ J', win: 'Ctrl + J', desc: 'AI 어시스턴트 패널 열기/닫기' },
+      { mac: '⌘ J', win: 'Ctrl + J', desc: 'AI 어시스턴트 열기/닫기 (Gemini · Codex · Claude)' },
       { mac: '⌘ ⇧ D', win: 'Ctrl + Shift + D', desc: '실시간 음성 받아쓰기 시작 (베타)' },
       { mac: '⌘ ⇧ A', win: 'Ctrl + Shift + A', desc: '외부 AI 에이전트(MCP) · 캘린더 연동' },
       { mac: '⌘ ,', win: 'Ctrl + ,', desc: 'AI API 키 및 받아쓰기 설정 열기' },

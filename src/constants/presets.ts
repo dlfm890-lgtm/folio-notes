@@ -369,7 +369,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   },
   {
     type: 'ai',
-    label: 'AI에게 요청 (Gemini / Codex)',
+    label: 'AI에게 요청 (Gemini / Codex / Claude)',
     description: 'AI 어시스턴트 패널 열기',
     keywords: ['ai', 'gemini', 'codex', '제미나이', '코덱스', '요약', '작성'],
     badge: '✨',

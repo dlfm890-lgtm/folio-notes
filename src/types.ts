@@ -1,7 +1,7 @@
 export type PageType = 'page' | 'database';
 export type PageFontStyle = 'sans' | 'serif' | 'mono';
 
-export type DatabaseViewType = 'table' | 'board' | 'calendar' | 'gallery';
+export type DatabaseViewType = 'table' | 'board' | 'calendar' | 'gallery' | 'gantt';
 
 export type StatusColor = 'gray' | 'blue' | 'amber' | 'emerald' | 'rose' | 'purple';
 
@@ -28,6 +28,7 @@ export interface DatabaseSchema {
 export interface ItemProps {
   status: string;
   priority: '높음' | '보통' | '낮음';
+  startDate?: string;
   dueDate: string; // YYYY-MM-DD or ''
   tags: string[];
   done: boolean;

@@ -1051,7 +1051,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-left"
               >
                 <Upload size={13} className="text-indigo-500" />
-                문서 가져오기 (.hwpx · .docx · .pdf)
+                문서 가져오기 (한글 · Word · PDF)
               </button>
             </div>
           </>

@@ -279,7 +279,7 @@ function installProductionCSP(session) {
     "media-src 'self' data: blob: folio-asset:",
     "frame-src 'self' folio-asset:",
     "object-src 'none'",
-    "connect-src 'self' http://127.0.0.1:*",
+    "connect-src 'self' folio-asset://local http://127.0.0.1:*",
     "base-uri 'self'",
     "form-action 'self'",
   ].join('; ');

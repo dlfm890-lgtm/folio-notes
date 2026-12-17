@@ -1,3 +1,5 @@
+import GanttView from './GanttView';
+import { koreanHoliday } from '../utils/koreanHolidays';
 import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -101,6 +103,8 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   const getProps = (item: PageDoc): ItemProps => ({
     status: item.props?.status || statuses[0]?.label || '할 일',
     priority: item.props?.priority || '보통',
+    startDate: item.props?.startDate,
+    custom: item.props?.custom,
     dueDate: item.props?.dueDate || '',
     tags: item.props?.tags || [],
     done: Boolean(item.props?.done),
@@ -245,6 +249,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
               { id: 'table', label: '표', icon: Table2 },
               { id: 'board', label: '칸반 보드', icon: Columns3 },
               { id: 'calendar', label: '캘린더', icon: CalendarIcon },
+              { id: 'gantt', label: '간트 차트', icon: CalendarIcon },
               { id: 'gallery', label: '갤러리', icon: LayoutGrid },
             ] as const
           ).map(({ id, label, icon: Icon }) => (
@@ -907,6 +912,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
               const dayItems = filteredItems.filter(
                 (it) => it.props?.dueDate === cell.dateStr
               );
+              const holiday = koreanHoliday(cell.dateStr);
               const isOver = dragOverDate === cell.dateStr;
 
               return (
@@ -952,6 +958,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                       <Plus size={13} />
                     </button>
                   </div>
+                  {holiday && <p className="mb-1 break-words text-[11px] font-medium text-rose-600 dark:text-rose-400">{holiday}</p>}
 
                   <div className="space-y-1">
                     {dayItems.map((item) => {
@@ -989,6 +996,8 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
       )}
 
       {/* ================= 4. GALLERY VIEW ================= */}
+      {activeView === 'gantt' && <GanttView items={filteredItems} onDates={updateItemProps} onOpen={setPeekItemId} />}
+
       {activeView === 'gallery' && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredItems.map((item) => {

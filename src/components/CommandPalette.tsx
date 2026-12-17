@@ -141,7 +141,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'act_ai',
         kind: 'action',
-        title: 'AI 어시스턴트 열기 (Gemini / Codex)',
+        title: 'AI 어시스턴트 열기 (Gemini / Codex / Claude)',
         subtitle: `요약, 교정, 코드 작성, 번역 요청 (${fmtShortcut('Cmd+J')})`,
         icon: <Sparkles size={15} className="text-blue-500" />,
         run: () => {

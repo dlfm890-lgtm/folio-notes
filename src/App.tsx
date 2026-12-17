@@ -612,6 +612,7 @@ export const App: React.FC = () => {
           ? {
               status: initialProps?.status || parentPage?.dbSchema?.statuses?.[0]?.label || '할 일',
               priority: initialProps?.priority || '보통',
+              startDate: initialProps?.startDate,
               dueDate: initialProps?.dueDate || '',
               tags: initialProps?.tags || [],
               done: Boolean(initialProps?.done),
@@ -1140,7 +1141,7 @@ export const App: React.FC = () => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((v) => !v);
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === '\\') {
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.code === 'Backslash' || e.key === '\\' || e.key === '|')) {
         e.preventDefault();
         handleToggleSplit();
       } else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {

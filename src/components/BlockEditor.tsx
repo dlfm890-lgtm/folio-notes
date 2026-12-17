@@ -1,3 +1,4 @@
+import PdfPreview from './PdfPreview';
 import { EditableTable } from './EditableTable';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -188,15 +189,15 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
   const [refineError, setRefineError] = useState<string | null>(null);
 
   const attachedDocs = useMemo(() => {
-    const found: Array<{ name: string; relPath: string; ext: 'pdf' | 'hwpx' | 'docx' }> = [];
+    const found: Array<{ name: string; relPath: string; ext: 'pdf' | 'hwp' | 'hwpx' | 'doc' | 'docx' }> = [];
     const seenPath = new Set<string>();
     const seenName = new Set<string>();
-    const rx = /!?\[([^\]]*)\]\((_assets\/[^)]+\.(pdf|hwpx|docx))\)/gi;
+    const rx = /!?\[([^\]]*)\]\((_assets\/[^)]+\.(pdf|hwp|hwpx|docx?))\)/gi;
     let m: RegExpExecArray | null;
     while ((m = rx.exec(markdown || '')) !== null) {
       const relPath = m[2].trim();
       const normPath = relPath.toLowerCase();
-      const ext = m[3].toLowerCase() as 'pdf' | 'hwpx' | 'docx';
+      const ext = m[3].toLowerCase() as 'pdf' | 'hwp' | 'hwpx' | 'doc' | 'docx';
       const name = (m[1] || relPath.split('/').pop() || '문서')
         .replace(/^(?:📎\s*원본 문서 첨부:|📕|📘|📝)\s*/i, '')
         .trim();
@@ -233,7 +234,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
         onChangeMarkdown(res.markdown);
       }
     } catch (err: any) {
-      setRefineError(err?.message || 'AI 정밀 변환에 실패했습니다.');
+      setRefineError(String(err?.message || 'AI 정밀 변환에 실패했습니다.').replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
     } finally {
       setRefiningPath(null);
     }
@@ -1353,7 +1354,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
         <div className="mb-4 space-y-2">
           {attachedDocs.map((doc) => {
             const isRefining = refiningPath === doc.relPath;
-            const badge = doc.ext === 'pdf' ? '📕 PDF' : doc.ext === 'hwpx' ? '📘 한글' : '📝 워드';
+            const badge = doc.ext === 'pdf' ? '📕 PDF' : doc.ext.startsWith('hwp') ? '📘 한글' : '📝 워드';
             return (
               <div
                 key={`docbar-top-${doc.relPath}`}
@@ -2003,11 +2004,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                           style={{ height: `${pdfInlineHeight}px` }}
                           className="relative w-full bg-white"
                         >
-                          <iframe
-                            src={`${resolveAssetUrl(block.pdfUrl)}#toolbar=1&navpanes=0&view=FitH`}
-                            title={block.pdfTitle || 'PDF'}
-                            className="w-full h-full border-0"
-                          />
+                          <PdfPreview key={block.pdfUrl} path={block.pdfUrl} title={block.pdfTitle || 'PDF'} />
                           {pdfInteracting && <div className="absolute inset-0 z-10 bg-transparent" />}
                         </div>
                         <div
@@ -2251,7 +2248,6 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       {/* Floating PDF Window Overlay (only when popped out as a free floating window) */}
       {attachedPdfs.length > 0 && pdfFloating && (() => {
         const pdf = attachedPdfs[0];
-        const pdfUrl = `${resolveAssetUrl(pdf.relPath)}#toolbar=1&navpanes=0&view=FitH`;
         return (
           <div
             style={{
@@ -2291,7 +2287,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
               </div>
             </div>
             <div className="relative flex-1 min-h-0 bg-white">
-              <iframe src={pdfUrl} title={pdf.name} className="w-full h-full border-0" />
+              <PdfPreview key={pdf.relPath} path={pdf.relPath} title={pdf.name} />
               {pdfInteracting && <div className="absolute inset-0 z-10 bg-transparent" />}
             </div>
             <div
