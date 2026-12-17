@@ -1,3 +1,4 @@
+import { EditableTable } from './EditableTable';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
@@ -2077,40 +2078,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
 
                 {block.type === 'table' && (
                   <div className="my-2 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)]">
-                    <table className="w-full border-collapse text-[13.5px]">
-                      <tbody>
-                        {(block.rows || [['열 1', '열 2'], ['', '']]).map((row, rIdx) => (
-                          <tr
-                            key={rIdx}
-                            className={`border-b last:border-b-0 border-[var(--border-subtle)] ${
-                              rIdx === 0 ? 'bg-[var(--bg-sidebar)] font-semibold' : ''
-                            }`}
-                          >
-                            {row.map((cell, cIdx) => (
-                              <td
-                                key={cIdx}
-                                className="border-r last:border-r-0 border-[var(--border-subtle)] p-0 min-w-[110px]"
-                              >
-                                <input
-                                  type="text"
-                                  value={cell}
-                                  onChange={(e) => {
-                                    const nextRows = (block.rows || []).map((r, ri) =>
-                                      ri === rIdx
-                                        ? r.map((c, ci) => (ci === cIdx ? e.target.value : c))
-                                        : r
-                                    );
-                                    updateBlock(block.id, { rows: nextRows });
-                                  }}
-                                  placeholder={rIdx === 0 ? `열 ${cIdx + 1}` : ''}
-                                  className="w-full px-3 py-2 bg-transparent outline-none focus:bg-blue-500/5"
-                                />
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <EditableTable block={block} updateBlock={updateBlock} />
                     <div className="flex items-center justify-between px-2.5 py-1.5 bg-[var(--bg-sidebar)]/60 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)]">
                       <div className="flex items-center gap-2">
                         <button
@@ -2128,7 +2096,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                           type="button"
                           onClick={() => {
                             const rows = block.rows || [['열 1', '열 2']];
-                            updateBlock(block.id, { rows: rows.map((r) => [...r, '']) });
+                            updateBlock(block.id, { rows: rows.map((r) => [...r, '']), columnWidths: block.columnWidths?.concat(160) });
                           }}
                           className="hover:text-[var(--text-primary)]"
                         >

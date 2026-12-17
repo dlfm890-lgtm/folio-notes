@@ -238,7 +238,9 @@ export function markdownToBlocks(markdown: string): Block[] {
     ) {
       const parseRow = (rowLine: string): string[] => {
         const trimmed = rowLine.trim().replace(/^\|/, '').replace(/\|$/, '');
-        return trimmed.split('|').map((c) => c.trim());
+        return trimmed.split(/(?<!\\)\|/).map((c) =>
+          c.trim().replace(/\\\|/g, '|').replace(/<br\s*\/?>/gi, '\n')
+        );
       };
       const header = parseRow(line);
       const rows: string[][] = [header];
@@ -249,7 +251,12 @@ export function markdownToBlocks(markdown: string): Block[] {
         rows.push(r.slice(0, header.length));
         i += 1;
       }
-      blocks.push(createBlock('table', '', { rows }));
+      const metadata = lines[i]?.match(/^<!-- folio-column-widths: (\d+(?:,\d+)*) -->$/);
+      const widths = metadata?.[1].split(',').map(Number);
+      const columnWidths = widths?.length === header.length && widths.every(w => w >= 110 && w <= 100000)
+        ? widths : undefined;
+      if (columnWidths) i++;
+      blocks.push(createBlock('table', '', { rows, columnWidths }));
       continue;
     }
 
@@ -327,12 +334,18 @@ export function blocksToMarkdown(blocks: Block[]): string {
       case 'table': {
         const rows = b.rows && b.rows.length > 0 ? b.rows : [['열 1', '열 2'], ['', '']];
         const colCount = rows[0].length;
-        const header = `| ${rows[0].map((c) => (c || '').replace(/\|/g, '\\|')).join(' | ')} |`;
+        const formatRow = (row: string[]) => {
+          const cells = Array.from({ length: colCount }, (_, idx) =>
+            (row[idx] || '').replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>')
+          );
+          return `| ${cells.join(' | ')} |`;
+        };
         const sep = `| ${Array(colCount).fill('---').join(' | ')} |`;
-        const body = rows
-          .slice(1)
-          .map((r) => `| ${Array.from({ length: colCount }, (_, idx) => (r[idx] || '').replace(/\|/g, '\\|')).join(' | ')} |`);
-        out.push([header, sep, ...body].join('\n'));
+        const lines = [formatRow(rows[0]), sep, ...rows.slice(1).map(formatRow)];
+        if (b.columnWidths?.length === colCount) {
+          lines.push(`<!-- folio-column-widths: ${b.columnWidths.join(',')} -->`);
+        }
+        out.push(lines.join('\n'));
         break;
       }
       case 'bookmark': {

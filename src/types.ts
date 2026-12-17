@@ -94,6 +94,7 @@ export interface Block {
   audioTitle?: string;     // audio label
   pdfUrl?: string;         // pdf preview block
   pdfTitle?: string;       // pdf label
+  columnWidths?: number[];
   rows?: string[][];       // table rows (first row = header)
   bookmarkUrl?: string;    // bookmark URL
   bookmarkTitle?: string;  // bookmark title
