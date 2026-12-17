@@ -4,8 +4,10 @@ import { FilePlus2, Database, ArrowUpCircle, ExternalLink, X, Plus, Minimize2, A
 import { AISettings, CloudHydrationStatus, CloudStatus, ItemProps, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from './types';
 import { DEFAULT_STATUSES, PAGE_TEMPLATES, THEME_PRESETS } from './constants/presets';
 import { blocksToMarkdown, markdownToBlocks } from './utils/markdown';
+import { useContentZoom } from './utils/useContentZoom';
 import { storage } from './utils/storage';
 import { Sidebar } from './components/Sidebar';
+import { ZoomDialog } from './components/ZoomDialog';
 import { TopBar } from './components/TopBar';
 import { PageHeader } from './components/PageHeader';
 import { BlockEditor } from './components/BlockEditor';
@@ -90,6 +92,9 @@ export const App: React.FC = () => {
       return false;
     }
   });
+  const { scale: contentScale, selectScale: setContentScale, adjustScale: adjustContentScale } = useContentZoom(reduceMotion);
+  const [zoomDialogOpen, setZoomDialogOpen] = useState(false);
+  const appliedUiScale = useRef<number | null>(null);
   const [vaultInfo, setVaultInfo] = useState<VaultInfo>({
     vaultPath: '',
     vaultName: 'FolioVault',
@@ -131,7 +136,7 @@ export const App: React.FC = () => {
     codexModel: '',
     claudeApiKey: '',
     claudeMode: 'api',
-    claudeModel: 'claude-sonnet-4-20250514',
+    claudeModel: 'claude-sonnet-5-5',
     dictationEngine: 'gemini',
     dictationLanguage: 'ko-KR',
     dictationCleanup: true,
@@ -456,18 +461,29 @@ export const App: React.FC = () => {
   }, [reduceMotion]);
 
   useEffect(() => {
-    if (window.folio?.setZoomFactor) {
-      window.folio.setZoomFactor(uiFontScale);
-      (document.documentElement.style as any).zoom = '';
-    } else {
-      document.documentElement.style.fontSize = `${Math.round(uiFontScale * 16)}px`;
+    const apply = (scale: number) => {
+      appliedUiScale.current = scale;
+      document.documentElement.style.setProperty('--folio-ui-inverse', String(1 / scale));
+      if (window.folio?.setZoomFactor) window.folio.setZoomFactor(scale);
+      else document.documentElement.style.zoom = String(scale);
+    };
+    const from = appliedUiScale.current;
+    if (from === null || reduceMotion || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      apply(uiFontScale);
     }
-    try {
-      localStorage.setItem(UI_FONT_SCALE_KEY, String(uiFontScale));
-    } catch {
-      // ignore
+    let frame = 0;
+    if (from !== null && appliedUiScale.current !== uiFontScale) {
+      const started = performance.now();
+      const draw = (time: number) => {
+        const progress = Math.max(0, Math.min(1, (time - started) / 145));
+        apply(from + (uiFontScale - from) * (1 - (1 - progress) ** 3));
+        if (progress < 1) frame = requestAnimationFrame(draw);
+      };
+      frame = requestAnimationFrame(draw);
     }
-  }, [uiFontScale]);
+    try { localStorage.setItem(UI_FONT_SCALE_KEY, String(uiFontScale)); } catch { /* Storage unavailable */ }
+    return () => cancelAnimationFrame(frame);
+  }, [reduceMotion, uiFontScale]);
 
   const handleSplitResizeStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -1117,28 +1133,28 @@ export const App: React.FC = () => {
     [pages, handleTrashPage, splitPageId, showToast]
   );
 
-  // Cmd/Ctrl + mouse wheel UI zoom (skip if handled by MindMap canvas)
-  useEffect(() => {
-    const onWheel = (e: WheelEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.metaKey || e.ctrlKey) {
-        if (e.target instanceof Element && e.target.closest('[data-mind-map]')) {
-          e.preventDefault();
-          return;
-        }
-        e.preventDefault();
-        const delta = e.deltaY > 0 ? -0.05 : 0.05;
-        setUiFontScale((s) => Math.min(1.4, Math.max(0.8, +(s + delta).toFixed(2))));
-      }
-    };
-    window.addEventListener('wheel', onWheel, { passive: false });
-    return () => window.removeEventListener('wheel', onWheel);
-  }, []);
-
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.getModifierState('AltGraph')) return;
+      const command = e.metaKey || e.ctrlKey;
+      if (command && e.shiftKey && !e.altKey && (e.code === 'KeyU' || e.key.toLowerCase() === 'u')) {
+        e.preventDefault();
+        if (!e.repeat) setZoomDialogOpen(open => !open);
+        return;
+      }
+      if (command && e.altKey) {
+        const increase = e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '+';
+        const decrease = e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-';
+        const reset = e.code === 'Digit0' || e.code === 'Numpad0' || e.key === '0';
+        if (increase || decrease || reset) {
+          e.preventDefault();
+          setUiFontScale(scale => reset ? 1 : Math.min(1.4, Math.max(0.8,
+            Math.round(scale * 100 + (increase ? 5 : -5)) / 100)));
+          return;
+        }
+      }
+      if (command && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.code === 'Backslash' || e.key === '\\' || e.key === '|')) {
@@ -1162,15 +1178,15 @@ export const App: React.FC = () => {
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'w' && openTabIds.length > 1 && activePageId) {
         e.preventDefault();
         handleCloseTab(activePageId);
-      } else if ((e.metaKey || e.ctrlKey) && (e.key === '=' || e.key === '+')) {
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd')) {
         e.preventDefault();
-        setUiFontScale((s) => Math.min(1.4, +(s + 0.05).toFixed(2)));
-      } else if ((e.metaKey || e.ctrlKey) && e.key === '-') {
+        adjustContentScale(0.1);
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === '-' || e.code === 'NumpadSubtract')) {
         e.preventDefault();
-        setUiFontScale((s) => Math.max(0.8, +(s - 0.05).toFixed(2)));
+        adjustContentScale(-0.1);
       } else if ((e.metaKey || e.ctrlKey) && e.key === '0') {
         e.preventDefault();
-        setUiFontScale(1);
+        setContentScale(1);
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
         e.preventDefault();
         handleToggleTheme();
@@ -1210,6 +1226,8 @@ export const App: React.FC = () => {
     handleCreatePage,
     handleOpenDailyNote,
     handleToggleSplit,
+    adjustContentScale,
+    setContentScale,
     handleGoBack,
     handleGoForward,
     handleCloseTab,
@@ -1596,7 +1614,7 @@ export const App: React.FC = () => {
           onChooseVault={handleChooseVault}
           onOpenVaultInFinder={() => storage.openInFinder()}
           uiFontScale={uiFontScale}
-          onChangeUiFontScale={setUiFontScale}
+          onOpenZoom={() => setZoomDialogOpen(true)}
           onSelectTheme={handleSelectTheme}
         />
       </div>
@@ -1606,6 +1624,8 @@ export const App: React.FC = () => {
         {focusMode && (
           <header className="app-no-drag relative z-30 flex h-11 shrink-0 items-center gap-2 px-3">
             <div aria-hidden="true" className="app-drag h-full flex-1" />
+            <button type="button" onClick={() => setZoomDialogOpen(true)}
+              className="app-no-drag rounded-lg px-2.5 py-1.5 text-xs hover:bg-[var(--bg-hover)]">화면 설정</button>
             <button
               type="button"
               onClick={() => setFocusMode(false)}
@@ -1717,7 +1737,7 @@ export const App: React.FC = () => {
             }}
             onOpenReaderMode={() => setReaderOpen(true)}
             uiFontScale={uiFontScale}
-            onChangeUiFontScale={setUiFontScale}
+            onOpenZoom={() => setZoomDialogOpen(true)}
             reduceMotion={reduceMotion}
             onToggleReduceMotion={() => setReduceMotion((v) => !v)}
             page={activePage}
@@ -1938,6 +1958,7 @@ export const App: React.FC = () => {
 
           <div
             key={homeOpen ? 'view-home' : mindMapOpen ? `view-mm-${activePage?.id}` : showRawMarkdown ? `view-md-${activePage?.id}` : `view-page-${activePage?.id || 'empty'}`}
+            data-document-viewport
             className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 animate-folio-fade-up"
           >
           {homeOpen ? (
@@ -1983,10 +2004,12 @@ export const App: React.FC = () => {
               onAppendOutlineToPage={handleAppendMarkdownToActive}
             />
           ) : showRawMarkdown ? (
-            <MarkdownSourceView
-              page={activePage}
-              onChangeContent={(content) => updatePageById(activePage.id, { content })}
-            />
+            <div className="folio-document-zoom">
+              <MarkdownSourceView
+                page={activePage}
+                onChangeContent={(content) => updatePageById(activePage.id, { content })}
+              />
+            </div>
           ) : (
             <div className="min-w-0">
               <PageHeader
@@ -2014,30 +2037,32 @@ export const App: React.FC = () => {
                   }}
                 />
               ) : (
-                <BlockEditor
-                  key={activePage.id}
-                  pageId={activePage.id}
-                  markdown={activePage.content}
-                  allPages={pages}
-                  childPages={childPages}
-                  backlinks={backlinks}
-                  fontStyle={activePage.fontStyle}
-                  fullWidth={activePage.fullWidth}
-                  compact={Boolean(splitPageId)}
-                  focusTrigger={focusEditorTick}
-                  onChangeMarkdown={(content) => updatePageById(activePage.id, { content })}
-                  onCreateSubpage={() => handleCreatePage(activePage.id, 'page')}
-                  onSelectPage={(id) => {
-                    setActivePageId(id);
-                    setShowRawMarkdown(false);
-                  }}
-                  onOpenWikiLink={handleOpenWikiLink}
-                  onStartDictation={() => setDictationOpen(true)}
-                  onOpenAI={() => setAiOpen(true)}
-                  onFocusBlockChange={(blkIdx) => {
-                    focusedBlockIdxRef.current = blkIdx;
-                  }}
-                />
+                <div className="folio-document-zoom">
+                  <BlockEditor
+                    key={activePage.id}
+                    pageId={activePage.id}
+                    markdown={activePage.content}
+                    allPages={pages}
+                    childPages={childPages}
+                    backlinks={backlinks}
+                    fontStyle={activePage.fontStyle}
+                    fullWidth={activePage.fullWidth}
+                    compact={Boolean(splitPageId)}
+                    focusTrigger={focusEditorTick}
+                    onChangeMarkdown={(content) => updatePageById(activePage.id, { content })}
+                    onCreateSubpage={() => handleCreatePage(activePage.id, 'page')}
+                    onSelectPage={(id) => {
+                      setActivePageId(id);
+                      setShowRawMarkdown(false);
+                    }}
+                    onOpenWikiLink={handleOpenWikiLink}
+                    onStartDictation={() => setDictationOpen(true)}
+                    onOpenAI={() => setAiOpen(true)}
+                    onFocusBlockChange={(blkIdx) => {
+                      focusedBlockIdxRef.current = blkIdx;
+                    }}
+                  />
+                </div>
               )}
             </div>
           )}
@@ -2240,8 +2265,9 @@ export const App: React.FC = () => {
               </div>
               <div
             key={homeOpen ? 'view-home' : mindMapOpen ? `view-mm-${activePage?.id}` : showRawMarkdown ? `view-md-${activePage?.id}` : `view-page-${activePage?.id || 'empty'}`}
-            className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 animate-folio-fade-up"
-          >
+                data-document-viewport
+                className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 animate-folio-fade-up"
+              >
                 <PageHeader
                   page={splitPage}
                   parentDatabase={null}
@@ -2262,20 +2288,22 @@ export const App: React.FC = () => {
                     onOpenFullPage={(itemId) => setSplitPageId(itemId)}
                   />
                 ) : (
-                  <BlockEditor
-                    pageId={splitPage.id}
-                    markdown={splitPage.content}
-                    allPages={pages}
-                    childPages={splitChildren}
-                    fontStyle={splitPage.fontStyle}
-                    compact
-                    onChangeMarkdown={(content) => updatePageById(splitPage.id, { content })}
-                    onCreateSubpage={() => handleCreatePage(splitPage.id, 'page')}
-                    onSelectPage={(id) => setSplitPageId(id)}
-                    onOpenWikiLink={handleOpenWikiLink}
-                    onStartDictation={() => setDictationOpen(true)}
-                    onOpenAI={() => setAiOpen(true)}
-                  />
+                  <div className="folio-document-zoom">
+                    <BlockEditor
+                      pageId={splitPage.id}
+                      markdown={splitPage.content}
+                      allPages={pages}
+                      childPages={splitChildren}
+                      fontStyle={splitPage.fontStyle}
+                      compact
+                      onChangeMarkdown={(content) => updatePageById(splitPage.id, { content })}
+                      onCreateSubpage={() => handleCreatePage(splitPage.id, 'page')}
+                      onSelectPage={(id) => setSplitPageId(id)}
+                      onOpenWikiLink={handleOpenWikiLink}
+                      onStartDictation={() => setDictationOpen(true)}
+                      onOpenAI={() => setAiOpen(true)}
+                    />
+                  </div>
                 )}
               </div>
             </aside>
@@ -2283,6 +2311,11 @@ export const App: React.FC = () => {
         })()}
         </div>
       </div>
+
+      <ZoomDialog open={zoomDialogOpen} appZoom={uiFontScale} contentZoom={contentScale}
+        onAppZoom={setUiFontScale}
+        onContentZoom={(value, immediate) => setContentScale(value, undefined, immediate)}
+        onClose={() => setZoomDialogOpen(false)} />
 
       {/* In-Page Find & Replace Bar (Cmd+F) */}
       <FindReplaceBar

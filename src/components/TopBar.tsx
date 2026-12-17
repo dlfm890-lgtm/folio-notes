@@ -13,6 +13,7 @@ import {
   Sparkles,
   Settings,
   Type,
+  ZoomIn,
   History,
   FileDown,
   ArrowLeft,
@@ -25,7 +26,6 @@ import {
 } from 'lucide-react';
 import { PageDoc, PageFontStyle } from '../types';
 import { fmtShortcut, isWindowsPlatform } from '../utils/platform';
-import { storage } from '../utils/storage';
 
 interface TopBarProps {
   sidebarOpen: boolean;
@@ -43,7 +43,7 @@ interface TopBarProps {
   onToggleMindMap: () => void;
   onOpenReaderMode: () => void;
   uiFontScale: number;
-  onChangeUiFontScale: (scale: number) => void;
+  onOpenZoom: () => void;
   reduceMotion: boolean;
   onToggleReduceMotion: () => void;
   page: PageDoc | null;
@@ -82,7 +82,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleMindMap,
   onOpenReaderMode,
   uiFontScale,
-  onChangeUiFontScale,
+  onOpenZoom,
   reduceMotion,
   onToggleReduceMotion,
   page,
@@ -339,6 +339,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span className="hidden lg:inline">.md 원본</span>
           </button>
 
+          <button type="button" onClick={onOpenZoom} data-tip={`화면 설정 (${fmtShortcut('Cmd+Shift+U')})`}
+            aria-label="화면 설정" className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)]">
+            <ZoomIn size={16} />
+          </button>
+
           <div className="relative">
             <button
               ref={styleBtnRef}
@@ -349,7 +354,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
-              data-tip="글꼴 · 화면 글자 크기 · 창 크기 설정"
+              data-tip="글꼴 · 문서 너비 · 애니메이션"
               data-tip-align="right"
             >
               <Type size={15} />
@@ -392,78 +397,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                           >
                             <div className="text-[15px] leading-tight">가Ag</div>
                             <div className="text-[11px] mt-0.5">{f.label}</div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-[var(--text-muted)]">
-                          화면 글자 크기
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onChangeUiFontScale(1)}
-                          className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline tabular-nums"
-                        >
-                          {Math.round(uiFontScale * 100)}% (초기화)
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onChangeUiFontScale(Math.max(0.8, +(uiFontScale - 0.05).toFixed(2)))
-                          }
-                          className="px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[12px] font-semibold"
-                        >
-                          A-
-                        </button>
-                        <input
-                          type="range"
-                          min={80}
-                          max={140}
-                          step={5}
-                          value={Math.round(uiFontScale * 100)}
-                          onChange={(e) => onChangeUiFontScale(Number(e.target.value) / 100)}
-                          className="flex-1 accent-blue-600 cursor-pointer"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onChangeUiFontScale(Math.min(1.4, +(uiFontScale + 0.05).toFixed(2)))
-                          }
-                          className="px-2 py-0.5 rounded border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[12px] font-semibold"
-                        >
-                          A+
-                        </button>
-                      </div>
-                      <div className="text-[10.5px] text-[var(--text-muted)]">
-                        팁: {fmtShortcut('Cmd+')} / {fmtShortcut('Cmd-')} 또는 {fmtShortcut('Cmd+')}마우스 휠로도 조절 가능
-                      </div>
-                    </div>
-
-                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
-                      <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                        창 크기 프리셋
-                      </div>
-                      <div className="grid grid-cols-4 gap-1">
-                        {(
-                          [
-                            { label: '작게', id: 'compact' },
-                            { label: '보통', id: 'default' },
-                            { label: '넓게', id: 'wide' },
-                            { label: '최대화', id: 'maximize' },
-                          ] as const
-                        ).map((w) => (
-                          <button
-                            key={w.id}
-                            type="button"
-                            onClick={() => storage.setWindowPreset(w.id)}
-                            className="py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px]"
-                          >
-                            {w.label}
                           </button>
                         ))}
                       </div>

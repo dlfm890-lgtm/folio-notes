@@ -1,3 +1,4 @@
+import displayGuide from '../../electron/modules/display-guide.md?raw';
 import { printNote } from '../components/PrintNote';
 import {
   AgentBridgeStatus,
@@ -28,7 +29,7 @@ const DEFAULT_WEB_AI: AISettings = {
   codexModel: '',
   claudeApiKey: '',
   claudeMode: 'api',
-  claudeModel: 'claude-sonnet-4-20250514',
+  claudeModel: 'claude-sonnet-5-5',
   dictationEngine: 'browser',
   dictationLanguage: 'ko-KR',
   dictationCleanup: true,
@@ -75,6 +76,8 @@ function buildWebStarterPages(): PageDoc[] {
 - [ ] \`Cmd + K\`로 모든 페이지와 본문 내용 빠르게 검색하기
 - [ ] 텍스트를 드래그해 **굵게**, *기울임*, \`인라인 코드\` 서식 적용하기
 - [ ] 이미지 파일이나 스크린샷을 \`Cmd + V\`로 바로 붙여넣기
+
+${displayGuide.trim()}
 
 <details>
 <summary>토글 블록을 클릭해 숨겨진 팁 확인하기</summary>

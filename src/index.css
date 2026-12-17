@@ -473,3 +473,20 @@ html[data-reduce-motion='true'] *::after {
   white-space: nowrap;
   vertical-align: middle;
 }
+
+.folio-document-zoom {
+  zoom: var(--folio-content-zoom, 1);
+}
+[data-document-viewport]:has(.folio-document-zoom) {
+  overflow-anchor: none;
+}
+@media print {
+  .folio-document-zoom { zoom: 1 !important; }
+}
+
+.folio-zoom-dialog {
+  zoom: var(--folio-ui-inverse, 1);
+  width: min(400px, calc(100vw / var(--folio-ui-inverse, 1) - 32px));
+  max-height: calc(100vh / var(--folio-ui-inverse, 1) - 32px);
+}
+.folio-zoom-dialog::backdrop { background: rgb(0 0 0 / 28%); }

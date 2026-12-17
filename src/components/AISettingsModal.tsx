@@ -217,17 +217,15 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({
 
             <div className="space-y-1.5">
               <label className="block text-[12px] text-[var(--text-muted)]">기본 Gemini 모델</label>
-              <select
+              <input type="text" list="gemini-model-ids"
+                aria-label="기본 Gemini 모델"
                 value={form.geminiModel}
                 onChange={(e) => setForm({ ...form, geminiModel: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 text-[13px]"
-              >
-                {GEMINI_MODELS.map((m) => (
-                  <option key={m.id} value={m.id} className="bg-[var(--bg-elevated)]">
-                    {m.label}
-                  </option>
-                ))}
-              </select>
+              />
+              <datalist id="gemini-model-ids">
+                {GEMINI_MODELS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </datalist>
             </div>
           </section>
 
@@ -350,8 +348,8 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({
                 onChange={(e) => setForm({ ...form, codexModel: e.target.value })}
                 placeholder={
                   form.codexMode === 'cli'
-                    ? '예: o3, gpt-5.3-codex (비워두면 CLI 기본값)'
-                    : '예: gpt-4.1, o3'
+                    ? '예: gpt-6.2-sol, gpt-6.3-astra (비워두면 CLI 기본값)'
+                    : '예: gpt-6.2-sol (비워두면 기본값)'
                 }
                 className="w-full px-3 py-2 rounded-lg bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 text-[12.5px]"
               />
@@ -476,17 +474,15 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({
 
             <div className="space-y-1.5">
               <label className="block text-[12px] text-[var(--text-muted)]">기본 Claude 모델</label>
-              <select
-                value={form.claudeModel || 'claude-sonnet-4-20250514'}
+              <input type="text" list="claude-model-ids"
+                aria-label="기본 Claude 모델"
+                value={form.claudeModel}
                 onChange={(e) => setForm({ ...form, claudeModel: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] outline-none focus:border-blue-500 text-[13px]"
-              >
-                {CLAUDE_MODELS.map((m) => (
-                  <option key={m.id} value={m.id} className="bg-[var(--bg-elevated)]">
-                    {m.label}
-                  </option>
-                ))}
-              </select>
+              />
+              <datalist id="claude-model-ids">
+                {CLAUDE_MODELS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </datalist>
             </div>
           </section>
 

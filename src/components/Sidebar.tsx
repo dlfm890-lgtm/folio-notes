@@ -94,7 +94,7 @@ interface SidebarProps {
   onChooseVault: () => void;
   onOpenVaultInFinder: () => void;
   uiFontScale: number;
-  onChangeUiFontScale: (scale: number) => void;
+  onOpenZoom: () => void;
   onSelectTheme: (theme: ThemeMode) => void;
 }
 
@@ -148,7 +148,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onChooseVault,
   onOpenVaultInFinder,
   uiFontScale,
-  onChangeUiFontScale,
+  onOpenZoom,
   onSelectTheme,
 }) => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
@@ -1639,34 +1639,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         <div className="flex items-center justify-between gap-1 pt-0.5">
-          <div
-            className="flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-primary)] overflow-hidden text-[11px]"
-            data-tip="화면 배율 조절 (80%~140%)"
-            data-tip-pos="top"
-            data-tip-align="left"
-          >
-            <button
-              type="button"
-              onClick={() => onChangeUiFontScale(Math.max(0.8, +(uiFontScale - 0.05).toFixed(2)))}
-              className="px-1.5 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] font-semibold"
-            >
-              A-
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeUiFontScale(1)}
-              className="px-1.5 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] tabular-nums border-x border-[var(--border-subtle)]"
-            >
-              {Math.round(uiFontScale * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeUiFontScale(Math.min(1.4, +(uiFontScale + 0.05).toFixed(2)))}
-              className="px-1.5 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] font-semibold"
-            >
-              A+
-            </button>
-          </div>
+          <button type="button" onClick={onOpenZoom}
+            className="shrink-0 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] tabular-nums hover:bg-[var(--bg-hover)]"
+            data-tip={`화면 설정 (${fmtShortcut('Cmd+Shift+U')})`} data-tip-pos="top">
+            화면 {Math.round(uiFontScale * 100)}%
+          </button>
 
           <button
             type="button"

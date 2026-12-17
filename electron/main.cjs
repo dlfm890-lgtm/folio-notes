@@ -75,6 +75,9 @@ let vaultWatcher = null;
 let watchDebounceTimer = null;
 let lastSelfWriteAt = 0;
 
+const DISPLAY_GUIDE = fs.readFileSync(path.join(__dirname, 'modules', 'display-guide.md'), 'utf8').trim();
+const DISPLAY_GUIDE_HEADING = '## 화면 설정과 배율 단축키';
+
 const DEFAULT_AI_CONFIG = {
   geminiApiKey: '',
   geminiModel: 'gemini-3.5-flash-lite',
@@ -83,7 +86,7 @@ const DEFAULT_AI_CONFIG = {
   codexModel: '',
   claudeApiKey: '',
   claudeMode: 'api', // 'cli' | 'api'
-  claudeModel: 'claude-sonnet-4-20250514',
+  claudeModel: 'claude-sonnet-5-5',
   dictationEngine: 'gemini', // 'gemini' | 'openai' | 'browser'
   dictationLanguage: 'ko-KR', // 'ko-KR' | 'en-US' | 'auto'
   dictationCleanup: true,
@@ -144,7 +147,7 @@ function getExtendedPath() {
     try {
       const nvmDir = path.join(home, '.nvm', 'versions', 'node');
       if (fs.existsSync(nvmDir)) {
-        const versions = fs.readdirSync(nvmDir).sort();
+        const versions = fs.readdirSync(nvmDir).filter(v => /^v\d+\.\d+\.\d+$/.test(v)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
         if (versions.length > 0) {
           extra.push(path.join(nvmDir, versions[versions.length - 1], 'bin'));
         }
@@ -159,6 +162,12 @@ function getExtendedPath() {
 
 function findBinary(name) {
   const dirs = getExtendedPath().split(path.delimiter);
+  if (['codex', 'claude', 'gemini'].includes(name)) {
+    dirs.unshift(path.join(os.homedir(), '.local', 'share', 'folio-cli', 'node_modules', '.bin'));
+    if (process.platform === 'darwin' && name === 'codex') {
+      dirs.push('/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS');
+    }
+  }
   const candidates =
     process.platform === 'win32'
       ? [`${name}.exe`, `${name}.cmd`, `${name}.bat`, name]
@@ -168,7 +177,8 @@ function findBinary(name) {
     for (const file of candidates) {
       const candidate = path.join(dir, file);
       try {
-        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        if (fs.statSync(candidate).isFile()) {
+          fs.accessSync(candidate, fs.constants.X_OK);
           return candidate;
         }
       } catch {
@@ -772,6 +782,8 @@ function seedStarterVault(vaultPath) {
 - [ ] \`Ctrl/Cmd + J\`로 **Gemini · Codex · Claude AI 어시스턴트** 열기
 - [ ] 텍스트를 드래그해 **굵게**, *기울임*, \`인라인 코드\` 서식 적용하기
 
+${DISPLAY_GUIDE}
+
 <details>
 <summary>토글 블록을 클릭해 숨겨진 팁 확인하기</summary>
 
@@ -1030,11 +1042,14 @@ async function listAllPagesAsync() {
     vaultPath,
     writeMarkdownFile,
   });
-  const starter = pages.find(page => page.id === 'pg_welcome' && page.createdAt === page.updatedAt);
-  if (starter?.content.startsWith('# 나만의 로컬 마크다운 워크스페이스, Folio에 오신 것을 환영합니다')) {
+  const starter = pages.find(page => page.id === 'pg_welcome');
+  if (starter?.createdAt === starter?.updatedAt && starter?.content.startsWith('# 나만의 로컬 마크다운 워크스페이스, Folio에 오신 것을 환영합니다')) {
     starter.content = starter.content
       .replace(/^- \[x\] (슬래시\(|`Cmd \+ K`로 모든 페이지)/gm, '- [ ] $1')
       .replace('`Cmd + J`로 **Gemini · Codex AI 어시스턴트**', '`Ctrl/Cmd + J`로 **Gemini · Codex · Claude AI 어시스턴트**');
+  }
+  if (starter && !starter.isTrashed && !starter.content.split(/\r?\n/).includes(DISPLAY_GUIDE_HEADING)) {
+    starter.content = starter.content.trimEnd() + '\n\n' + DISPLAY_GUIDE + '\n';
   }
   for (const page of pages) rememberPagePath(vaultPath, page.id, page.filePath);
   if (config.vaultPath === vaultPath && pendingCloudFiles.length > 0) {
@@ -1208,13 +1223,13 @@ async function getGoogleGenAIClient(apiVersion, aiCfg = config.ai) {
 
 async function runGeminiAI({ prompt, context, pageTitle, model, aiCfg = config.ai }) {
   const ai = await getGoogleGenAIClient(undefined, aiCfg);
-  const preferred = model || aiCfg?.geminiModel || 'gemini-3.5-flash-lite';
+  const requested = model || aiCfg?.geminiModel || 'gemini-4-hydrogen';
+  const preferred = requested === 'gemini-4-argon' ? 'gemini-4-carbon' : requested;
   const fallbackPool = [
     preferred,
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-4-neon',
     'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'gemini-3.5-flash-lite',
   ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
 
   const systemInstruction =
@@ -1382,7 +1397,7 @@ function runCodexCLI({ prompt, context, pageTitle, model, aiCfg = config.ai }) {
       }
 
       const errMsg = (stderr || stdout || `exit code ${code}`).trim().slice(0, 400);
-      reject(new Error(`Codex CLI 오류: ${errMsg}`));
+      reject(new Error(`Codex CLI에서 ${selectedModel || '기본 모델'} 요청이 실패했습니다. ${errMsg}`));
     });
 
     child.stdin.on('error', () => {});
@@ -1396,28 +1411,20 @@ async function runOpenAIAPI({ prompt, context, pageTitle, model, aiCfg = config.
   if (!apiKey) {
     throw new Error('OpenAI API 키가 설정되지 않았습니다. AI 설정(⚙️)에서 OpenAI API 키를 입력하거나 Codex CLI 모드를 선택해 주세요.');
   }
-  const targetModel = sanitizeCliModelId(model || aiCfg?.codexModel || 'gpt-4.1') || 'gpt-4.1';
+  const targetModel = sanitizeCliModelId(model || aiCfg?.codexModel) || 'gpt-6.2-sol';
+  const useResponses = /^gpt-6(?:[.-]|$)/i.test(targetModel);
+  const instructions = '당신은 Folio의 AI 어시스턴트입니다. 깔끔한 마크다운으로 정확하게 답변하세요.';
   const userMsg = context
     ? `[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[사용자 요청]:\n${prompt}`
     : prompt;
 
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
+  const endpoint = useResponses ? 'responses' : 'chat/completions';
+  const body = useResponses ? { model: targetModel, instructions, input: userMsg }
+    : { model: targetModel, messages: [{ role: 'system', content: instructions }, { role: 'user', content: userMsg }] };
+  const res = await fetch(`https://api.openai.com/v1/${endpoint}`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: targetModel,
-      messages: [
-        {
-          role: 'system',
-          content:
-            '당신은 개인용 마크다운 노트 앱 Folio에 연동된 Codex/OpenAI 어시스턴트입니다. 깔끔한 마크다운으로 정확하게 답변하세요.',
-        },
-        { role: 'user', content: userMsg },
-      ],
-    }),
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify(body),
   });
 
   if (!res.ok) {
@@ -1426,12 +1433,29 @@ async function runOpenAIAPI({ prompt, context, pageTitle, model, aiCfg = config.
   }
 
   const data = await res.json();
-  const text = data.choices?.[0]?.message?.content?.trim();
+  const text = useResponses
+    ? (data.output || []).filter(item => item.type === 'message')
+        .flatMap(item => item.content || []).filter(part => part.type === 'output_text')
+        .map(part => part.text).join('\n').trim()
+    : data.choices?.[0]?.message?.content?.trim();
   if (!text) throw new Error('OpenAI로부터 텍스트 응답을 받지 못했습니다.');
   return { text, modelUsed: targetModel, provider: 'codex' };
 }
 
-function runClaudeCLI({ prompt, context, pageTitle, model, aiCfg = config.ai, disableToolsFlag = true }) {
+const RETIRED_CLAUDE_MODELS = new Set([
+  'claude-sonnet-4-20250514',
+  'claude-3-7-sonnet-latest',
+  'claude-3-5-haiku-latest',
+]);
+
+function selectClaudeModel(model, savedModel, defaultModel) {
+  const requested = sanitizeCliModelId(model);
+  if (requested) return requested;
+  const saved = sanitizeCliModelId(savedModel);
+  return saved && !RETIRED_CLAUDE_MODELS.has(saved) ? saved : defaultModel;
+}
+
+function runClaudeCLI({ prompt, context, pageTitle, model, aiCfg = config.ai }) {
   return new Promise((resolve, reject) => {
     const claudeBin = findBinary('claude');
     if (!claudeBin) {
@@ -1443,11 +1467,8 @@ function runClaudeCLI({ prompt, context, pageTitle, model, aiCfg = config.ai, di
     }
 
     // Isolate note Q&A from bash/file-edit tools to prevent untrusted document prompt injection
-    const args = ['-p', '--output-format', 'text'];
-    if (disableToolsFlag) {
-      args.push('--tools', '');
-    }
-    const selectedModel = sanitizeCliModelId(model || aiCfg?.claudeModel || '');
+    const args = ['-p', '--output-format', 'text', '--tools', ''];
+    const selectedModel = selectClaudeModel(model, aiCfg?.claudeModel, 'sonnet');
     if (selectedModel) {
       args.push('--model', selectedModel);
     }
@@ -1491,13 +1512,7 @@ function runClaudeCLI({ prompt, context, pageTitle, model, aiCfg = config.ai, di
         });
       }
       const errMsg = (stderr || stdout || `exit code ${code}`).trim().slice(0, 400);
-      if (disableToolsFlag && /unknown option.*--tools/i.test(errMsg)) {
-        runClaudeCLI({ prompt, context, pageTitle, model, aiCfg, disableToolsFlag: false })
-          .then(resolve)
-          .catch(reject);
-        return;
-      }
-      reject(new Error(`Claude CLI 오류: ${errMsg}`));
+      reject(new Error(`Claude CLI에서 ${selectedModel} 요청이 실패했습니다. ${errMsg}`));
     });
 
     child.stdin.on('error', () => {});
@@ -1513,9 +1528,7 @@ async function runClaudeAPI({ prompt, context, pageTitle, model, aiCfg = config.
       'Anthropic(Claude) API 키가 설정되지 않았습니다. AI 설정(⚙️)에서 API 키를 입력하거나 Claude CLI 모드를 선택해 주세요.'
     );
   }
-  const targetModel =
-    sanitizeCliModelId(model || aiCfg?.claudeModel || 'claude-sonnet-4-20250514') ||
-    'claude-sonnet-4-20250514';
+  const targetModel = selectClaudeModel(model, aiCfg?.claudeModel, 'claude-sonnet-5-5');
   const userMsg = context
     ? `[현재 페이지 제목]: ${pageTitle || '제목 없음'}\n\n[현재 페이지 내용]:\n${context}\n\n[사용자 요청]:\n${prompt}`
     : prompt;

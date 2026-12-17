@@ -542,8 +542,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       subtitle: '이 시작 가이드는 언제든 좌측 하단 📖 아이콘 → [애니메이션 시작 가이드]에서 다시 볼 수 있어요.',
       howTo: [
         { num: '1', text: '아래 [지금 클라우드 연결하기] 버튼(평소에는 좌측 하단 ☁️ 아이콘)에서 iCloud · Google Drive · OneDrive · 비공개 GitHub를 안전하게 연결할 수 있어요.' },
-        { num: '2', text: '좌측 하단 [A- 100% A+]로 글자 크기를, 🎨 팔레트로 계절·날씨 테마 11종을 마음대로 바꿔보세요.' },
-        { num: '3', text: '노트 상단 [T] 메뉴에서 글꼴 · 창 크기 · [부드러운 애니메이션 ON/OFF]까지 자유롭게 조절할 수 있어요.' },
+        { num: '2', text: '상단 돋보기나 왼쪽 아래 [화면]에서 창 크기, 앱 전체 배율, 본문 배율을 조절하세요. Mac은 ⌘ + Shift + U, Windows는 Ctrl + Shift + U로 열 수 있어요.' },
+        { num: '3', text: '본문은 ⌘/Ctrl과 +, −, 0으로 확대·축소·초기화할 수 있어요. 앱 전체를 조절할 때는 Mac에서 Option, Windows에서 Alt를 더 누르세요.' },
       ],
       actions: (
         <div className="flex items-center justify-center pt-1">

@@ -5,6 +5,7 @@ import { storage } from '../utils/storage';
 interface InlineMarkdownProps {
   text: string;
   className?: string;
+  trackSelection?: boolean;
   onClickWikiLink?: (pageTitle: string) => void;
 }
 
@@ -16,9 +17,10 @@ interface InlineMarkdownProps {
 export const InlineMarkdown: React.FC<InlineMarkdownProps> = ({
   text,
   className,
+  trackSelection = false,
   onClickWikiLink,
 }) => {
-  const tokens = parseInline(text, onClickWikiLink);
+  const tokens = parseInline(text, onClickWikiLink, trackSelection);
   return <span className={className}>{tokens}</span>;
 };
 
@@ -37,7 +39,8 @@ function renderMathHtml(expr: string, displayMode: boolean): string {
 
 function parseInline(
   input: string,
-  onClickWikiLink?: (pageTitle: string) => void
+  onClickWikiLink?: (pageTitle: string) => void,
+  trackSelection = false,
 ): React.ReactNode[] {
   if (!input) return [];
   const regex =
@@ -47,10 +50,16 @@ function parseInline(
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
+  const addPlain = (start: number, end: number) => {
+    const text = input.slice(start, end);
+    nodes.push(trackSelection
+      ? <span key={key++} data-source-start={start} data-source-end={end} data-source-mode="plain">{text}</span>
+      : text);
+  };
 
   while ((match = regex.exec(input)) !== null) {
     if (match.index > lastIndex) {
-      nodes.push(input.slice(lastIndex, match.index));
+      addPlain(lastIndex, match.index);
     }
 
     const token = match[0];
@@ -156,11 +165,20 @@ function parseInline(
       nodes.push(token);
     }
 
+    if (trackSelection) {
+      const rendered = nodes.pop();
+      const width = token.startsWith('**') || token.startsWith('~~') || token.startsWith('==') ? 2
+        : token.startsWith('*') || token.startsWith('`') ? 1 : 0;
+      const plainInside = width > 0 && (token.startsWith('`') || !/[\$*=~`\[]/.test(token.slice(width, -width)));
+      nodes.push(<span key={key++} data-source-start={match.index} data-source-end={regex.lastIndex}
+        data-source-mode={plainInside ? 'delimited' : 'atomic'}
+        data-source-delimiter={plainInside ? width : undefined}>{rendered}</span>);
+    }
     lastIndex = regex.lastIndex;
   }
 
   if (lastIndex < input.length) {
-    nodes.push(input.slice(lastIndex));
+    addPlain(lastIndex, input.length);
   }
 
   return nodes;

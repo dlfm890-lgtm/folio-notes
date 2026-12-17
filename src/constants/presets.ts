@@ -28,9 +28,10 @@ export const THEME_PRESETS: ThemePreset[] = [
 ];
 
 export const CLAUDE_MODELS = [
-  { id: 'claude-sonnet-4-20250514', label: 'Claude Sonnet 4 (균형 · 추천)' },
-  { id: 'claude-3-7-sonnet-latest', label: 'Claude 3.7 Sonnet' },
-  { id: 'claude-3-5-haiku-latest', label: 'Claude 3.5 Haiku (초고속)' },
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
+  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
+  { id: 'claude-fable-5-1', label: 'Claude Fable 5.1' },
+  { id: 'claude-haiku-4-5-20251001', label: 'Claude Haiku 4.5' },
 ];
 
 export interface CoverPreset {
@@ -228,7 +229,6 @@ export const PAGE_TEMPLATES = [
 export const GEMINI_MODELS = [
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (균형 · 추천)' },
   { id: 'gemini-4-neon', label: 'Gemini 4 Neon (고성능 · 빠름)' },
-  { id: 'gemini-4-argon', label: 'Gemini 4 Argon (코딩 · 추론)' },
   { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (최상위 추론)' },
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (초고속)' },
 ];

@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import PdfPreview from './PdfPreview';
 import { EditableTable } from './EditableTable';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -41,6 +42,7 @@ import {
 } from '../constants/presets';
 import { storage } from '../utils/storage';
 import { fmtShortcut } from '../utils/platform';
+import { readEditorSelection, remainingBefore, remainingAfter } from '../utils/editorSelection';
 import { InlineMarkdown } from './InlineMarkdown';
 
 interface BlockEditorProps {
@@ -1210,16 +1212,66 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
     [blocks, zoomedBlockId]
   );
 
+  const deleteFromSelection = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('input,textarea,[contenteditable],select')) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+      if ((event.shiftKey ? handleRedo() : handleUndo())) event.preventDefault();
+      return;
+    }
+    if (!(event.key === 'Backspace' || event.key === 'Delete')) return;
+    const range = readEditorSelection(event.currentTarget);
+    if (!range) {
+      if (selectedBlockIds.length === 0) return;
+      event.preventDefault();
+      commitBlocks(prev => prev.filter(block => !selectedBlockIds.includes(block.id)));
+      setSelectedBlockIds([]);
+      event.currentTarget.focus({ preventScroll: true });
+      return;
+    }
+    const { start, end, selection } = range;
+    const first = blocks.findIndex(block => block.id === start.id);
+    const last = blocks.findIndex(block => block.id === end.id);
+    if (first < 0 || last < first) return;
+    const selectable = new Set([...event.currentTarget.querySelectorAll<HTMLElement>('[data-editor-text]')]
+      .map(element => element.dataset.editorText));
+    event.preventDefault();
+    selection.removeAllRanges();
+    event.currentTarget.focus({ preventScroll: true });
+    commitBlocks(prev => prev.flatMap((block, index) => {
+      if (index < first || index > last || !selectable.has(block.id)) return [block];
+      if (first === last) {
+        const withinInline = start.delimiter && end.delimiter && start.tokenStart === end.tokenStart;
+        const text = withinInline
+          ? block.content.slice(0, start.offset) + block.content.slice(end.offset)
+          : remainingBefore(block.content, start) + remainingAfter(block.content, end);
+        return [{ ...block, content: text }];
+      }
+      if (index === first) {
+        const content = remainingBefore(block.content, start);
+        return content ? [{ ...block, content }] : [];
+      }
+      if (index === last) {
+        const content = remainingAfter(block.content, end);
+        return content ? [{ ...block, content }] : [];
+      }
+      return [];
+    }));
+    setSelectedBlockIds([]);
+  };
+
   return (
-    <div
+    <div tabIndex={-1}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}
       onDrop={handleFileDrop}
+      onKeyDownCapture={deleteFromSelection}
       className={`${containerWidthCls} ${fontCls} relative`}
     >
       {/* Floating Inline Formatting Toolbar */}
-      {formatBar && (
+      {formatBar && createPortal(
         <div
           style={{ top: formatBar.top, left: formatBar.left }}
           onMouseDown={(e) => e.preventDefault()}
@@ -1281,7 +1333,8 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
           >
             <Link2 size={14} />
           </button>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Multi-block selection floating bar */}
@@ -1442,11 +1495,17 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
             if (!isFocused && block.content.trim().length > 0) {
               return (
                 <div
-                  onClick={() => focusBlock(block.id, 'end')}
+                  data-editor-text={block.id}
+                  tabIndex={0}
+                  onClick={() => {
+                    const selection = window.getSelection();
+                    if (!selection || selection.isCollapsed) focusBlock(block.id, 'end');
+                  }}
                   className={`${baseCls} cursor-text whitespace-pre-wrap break-words min-h-[1.6em]`}
                 >
                   <InlineMarkdown
                     text={block.content}
+                    trackSelection
                     onClickWikiLink={onOpenWikiLink}
                   />
                 </div>
@@ -1498,6 +1557,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
                   setDragOverBlockId(null);
                 }
               }}
+              data-editor-block
               className={`group/block relative flex items-start rounded-md transition-colors ${
                 isDragOver ? 'border-t-2 border-blue-500' : ''
               } ${
@@ -2248,7 +2308,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
       {/* Floating PDF Window Overlay (only when popped out as a free floating window) */}
       {attachedPdfs.length > 0 && pdfFloating && (() => {
         const pdf = attachedPdfs[0];
-        return (
+        return createPortal(
           <div
             style={{
               left: pdfFloatPos.x,
@@ -2297,7 +2357,8 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
             >
               <span className="w-2.5 h-2.5 border-r-2 border-b-2 border-[var(--text-muted)]/60 group-hover:border-blue-500 rounded-br-sm" />
             </div>
-          </div>
+          </div>,
+          document.body
         );
       })()}
 
