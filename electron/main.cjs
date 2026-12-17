@@ -1,3 +1,6 @@
+// Expand libuv threadpool so background cloud-file downloads never starve local note I/O
+process.env.UV_THREADPOOL_SIZE = String(Math.max(Number(process.env.UV_THREADPOOL_SIZE) || 4, 8));
+
 const {
   app,
   BrowserWindow,
@@ -15,6 +18,7 @@ const {
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { Readable } = require('stream');
 const os = require('os');
 const http = require('http');
 const crypto = require('crypto');
@@ -50,9 +54,17 @@ const {
 const { syncVaultGitSafely } = require('./modules/gitSync.cjs');
 const { deleteFolderToTrashAtomically } = require('./modules/folderTrash.cjs');
 const {
-  hasValidPdfMagicHeaderFile,
+  MAX_PDF_SCAN_FILE_BYTES,
+  hasValidPdfMagicHeader,
+  inspectPdfBufferSecurity,
   inspectPdfFileSecurity,
 } = require('./modules/pdfSecurity.cjs');
+const {
+  isVaultNoteDirectory,
+  readFileAsyncWithTimeout,
+  scanVaultPagesAsync,
+  createCloudHydrationManager,
+} = require('./modules/vaultLoader.cjs');
 
 const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production' && !!process.env.VITE_DEV_SERVER_URL;
 
@@ -250,10 +262,10 @@ function hasAnyMarkdownFile(dirPath) {
   try {
     const entries = fs.readdirSync(dirPath, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === '_assets' || entry.name === 'node_modules') {
+      if (entry.isDirectory() && !isVaultNoteDirectory(entry.name)) {
         continue;
       }
-      if (entry.isFile() && entry.name.endsWith('.md')) return true;
+      if (entry.isFile() && !entry.name.startsWith('.') && entry.name.endsWith('.md')) return true;
       if (entry.isDirectory()) {
         if (hasAnyMarkdownFile(path.join(dirPath, entry.name))) return true;
       }
@@ -270,10 +282,10 @@ function countMarkdownFiles(dirPath) {
   try {
     const entries = fs.readdirSync(dirPath, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === '_assets' || entry.name === 'node_modules') {
+      if (entry.isDirectory() && !isVaultNoteDirectory(entry.name)) {
         continue;
       }
-      if (entry.isFile() && entry.name.endsWith('.md')) count += 1;
+      if (entry.isFile() && !entry.name.startsWith('.') && entry.name.endsWith('.md')) count += 1;
       else if (entry.isDirectory()) count += countMarkdownFiles(path.join(dirPath, entry.name));
     }
   } catch {
@@ -961,148 +973,103 @@ function normalizeRelativeFolder(folderStr) {
     .join('/');
 }
 
-function listAllFolders(baseDir = config.vaultPath, relPrefix = '') {
-  if (!fs.existsSync(baseDir)) return [];
+async function listAllFolders(baseDir = config.vaultPath, relPrefix = '') {
+  let entries;
+  try {
+    entries = await fs.promises.readdir(baseDir, { withFileTypes: true });
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return [];
+    throw err;
+  }
+
   const results = [];
-  const entries = fs.readdirSync(baseDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    if (entry.name.startsWith('.') || IGNORED_VAULT_DIRS.has(entry.name)) continue;
+    if (!entry.isDirectory() || !isVaultNoteDirectory(entry.name)) continue;
     const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
     results.push(rel);
-    results.push(...listAllFolders(path.join(baseDir, entry.name), rel));
+    results.push(...await listAllFolders(path.join(baseDir, entry.name), rel));
   }
   return results.sort((a, b) => a.localeCompare(b));
 }
 
-function readFileWithRetry(fullPath, retries = 2) {
-  for (let i = 0; i <= retries; i++) {
-    try {
-      return fs.readFileSync(fullPath, 'utf-8');
-    } catch (err) {
-      if (i === retries) throw err;
-    }
+const pagePathsByVault = new Map();
+const pageLookupScans = new Map();
+
+function getPagePathIndex(vaultPath) {
+  if (!pagePathsByVault.has(vaultPath)) {
+    pagePathsByVault.set(vaultPath, { active: new Map(), trash: new Map() });
   }
-  return '';
+  return pagePathsByVault.get(vaultPath);
 }
 
-function scanDirectory(dirPath, isTrashedDir, relFolder = '') {
-  if (!fs.existsSync(dirPath)) return [];
-  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-  const pages = [];
+function rememberPagePath(vaultPath, pageId, filePath) {
+  const index = getPagePathIndex(vaultPath);
+  const inTrash = path.dirname(filePath) === path.join(vaultPath, '.trash');
+  (inTrash ? index.trash : index.active).set(pageId, filePath);
+}
 
-  for (const entry of entries) {
-    const fullPath = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      if (!isTrashedDir && !entry.name.startsWith('.') && !IGNORED_VAULT_DIRS.has(entry.name)) {
-        const nextRel = relFolder ? `${relFolder}/${entry.name}` : entry.name;
-        pages.push(...scanDirectory(fullPath, false, nextRel));
-      }
-      continue;
+const cloudHydrationManager = createCloudHydrationManager({
+  onProgress: (status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('vault:cloudHydrationProgress', status);
     }
-    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
-    try {
-      const raw = readFileWithRetry(fullPath, 2);
-      const parsed = matter(raw);
-      const data = parsed.data || {};
-      const stat = fs.statSync(fullPath);
-
-      let id = data.id;
-      let needsRewrite = false;
-      if (!id) {
-        id = `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-        needsRewrite = true;
-      }
-
-      // Extract any universal top-level custom YAML keys (Obsidian / LLM-wiki compatible)
-      const yamlMeta = {};
-      for (const [k, v] of Object.entries(data)) {
-        if (KNOWN_FM_KEYS.has(k) || v === undefined || v === null) continue;
-        yamlMeta[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
-      }
-
-      const fallbackTitle = entry.name.replace(/\.md$/i, '');
-      const page = {
-        id,
-        title: typeof data.title === 'string' ? data.title : fallbackTitle,
-        icon: data.icon ?? null,
-        cover: data.cover ?? null,
-        parentId: data.parentId ?? null,
-        order: typeof data.order === 'number' ? data.order : 0,
-        isFavorite: Boolean(data.isFavorite),
-        isTrashed: isTrashedDir ? true : Boolean(data.isTrashed),
-        trashedAt: data.trashedAt ?? null,
-        type: data.type === 'database' ? 'database' : 'page',
-        fontStyle: data.fontStyle || 'sans',
-        fullWidth: Boolean(data.fullWidth),
-        dbSchema: data.dbSchema ?? undefined,
-        props: data.props ?? undefined,
-        yamlMeta: Object.keys(yamlMeta).length > 0 ? yamlMeta : undefined,
-        folder: isTrashedDir ? '' : relFolder,
-        content: parsed.content.replace(/^\n/, ''),
-        filePath: fullPath,
-        fileName: entry.name,
-        createdAt: data.createdAt || stat.birthtime.toISOString(),
-        updatedAt: data.updatedAt || stat.mtime.toISOString(),
-      };
-
-      if (needsRewrite) {
-        const { content, filePath: _fp, fileName: _fn, folder: _f, yamlMeta: ym, ...fm } = page;
-        writeMarkdownFile(fullPath, { ...fm, ...(ym || {}) }, content);
-      }
-
-      pages.push(page);
-    } catch (err) {
-      console.error('Error reading markdown file:', fullPath, err);
+  },
+  onBatchHydrated: () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('vault:changed');
     }
+  },
+});
+
+async function listAllPagesAsync() {
+  const vaultPath = config.vaultPath;
+  ensureVaultStructure(vaultPath);
+  const { pages, pendingCloudFiles } = await scanVaultPagesAsync({
+    vaultPath,
+    writeMarkdownFile,
+  });
+  for (const page of pages) rememberPagePath(vaultPath, page.id, page.filePath);
+  if (config.vaultPath === vaultPath && pendingCloudFiles.length > 0) {
+    cloudHydrationManager.enqueue(pendingCloudFiles);
   }
-
   return pages;
 }
 
-function listAllPages() {
-  ensureVaultStructure(config.vaultPath);
-  const active = scanDirectory(config.vaultPath, false);
-  const trashed = scanDirectory(path.join(config.vaultPath, '.trash'), true);
-  return [...active, ...trashed].sort((a, b) => {
-    if ((a.order ?? 0) !== (b.order ?? 0)) return (a.order ?? 0) - (b.order ?? 0);
-    return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-  });
-}
-
-function findFileByIdInDir(dir, pageId, recursive) {
-  if (!fs.existsSync(dir)) return null;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const fullPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (recursive && !entry.name.startsWith('.') && !IGNORED_VAULT_DIRS.has(entry.name)) {
-        const found = findFileByIdInDir(fullPath, pageId, true);
-        if (found) return found;
-      }
-      continue;
-    }
-    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+async function findFileById(pageId, { trashOnly = false, vaultPath = config.vaultPath } = {}) {
+  const index = getPagePathIndex(vaultPath);
+  const preferred = trashOnly ? index.trash : index.active;
+  const cached = preferred.get(pageId);
+  if (cached) {
     try {
-      const parsed = matter(fs.readFileSync(fullPath, 'utf-8'));
-      if (parsed.data && parsed.data.id === pageId) {
-        return fullPath;
-      }
-    } catch {
-      // ignore unreadable file
+      if ((await fs.promises.lstat(cached)).isFile()) return cached;
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
     }
+    if (preferred.get(pageId) === cached) preferred.delete(pageId);
   }
-  return null;
+
+  let scan = pageLookupScans.get(vaultPath);
+  if (!scan) {
+    scan = scanVaultPagesAsync({ vaultPath }).then(({ pages }) => {
+      return pages;
+    }).finally(() => pageLookupScans.delete(vaultPath));
+    pageLookupScans.set(vaultPath, scan);
+  }
+  const pages = await scan;
+  // A save may have filled the preferred cache while the scan was running.
+  const updated = preferred.get(pageId);
+  if (updated) return updated;
+  const trashDir = path.join(vaultPath, '.trash');
+  const matching = pages.filter((page) => page.id === pageId);
+  const active = trashOnly ? null : matching.find((page) => path.dirname(page.filePath) !== trashDir);
+  const found = active || matching.find((page) => path.dirname(page.filePath) === trashDir);
+  if (found) rememberPagePath(vaultPath, pageId, found.filePath);
+  return found?.filePath || null;
 }
 
-function findFileById(pageId) {
-  return (
-    findFileByIdInDir(config.vaultPath, pageId, true) ||
-    findFileByIdInDir(path.join(config.vaultPath, '.trash'), pageId, false)
-  );
-}
-
-function savePageToDisk(page) {
-  ensureVaultStructure(config.vaultPath);
+async function savePageToDisk(page) {
+  const vaultPath = config.vaultPath;
+  ensureVaultStructure(vaultPath);
   const cleanFolder = normalizeRelativeFolder(page.folder || '');
   const targetDir = page.isTrashed
     ? path.join(config.vaultPath, '.trash')
@@ -1118,7 +1085,8 @@ function savePageToDisk(page) {
     isPathInsideVault(page.filePath, config.vaultPath) &&
     fs.existsSync(page.filePath)
       ? path.resolve(page.filePath)
-      : findFileById(page.id);
+      : await findFileById(page.id, { vaultPath });
+  if (config.vaultPath !== vaultPath) throw new Error('저장 중 보관함이 변경되었습니다.');
   const existingPath = verifiedExisting;
 
   const safeBase = sanitizeFilename(page.title);
@@ -1207,6 +1175,7 @@ function savePageToDisk(page) {
     }
   }
 
+  rememberPagePath(vaultPath, page.id, targetPath);
   return {
     ...page,
     updatedAt: nowIso,
@@ -1816,15 +1785,26 @@ app.whenReady().then(() => {
   });
 
   // Serve local vault assets (images & audio) with full HTTP Range (206) support for <audio> playback
-  protocol.handle('folio-asset', (request) => {
+  protocol.handle('folio-asset', async (request) => {
+    let file;
     try {
       const url = new URL(request.url);
       const relPath = decodeURIComponent(url.pathname).replace(/^\/+/, '');
-      const fullPath = path.resolve(config.vaultPath, relPath);
-      if (!isPathInsideVault(fullPath, config.vaultPath)) {
+      const vaultPath = path.resolve(config.vaultPath);
+      const fullPath = path.resolve(vaultPath, relPath);
+      const relative = path.relative(vaultPath, fullPath);
+      if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
         return new Response('Forbidden', { status: 403 });
       }
-      if (!fs.existsSync(fullPath)) {
+      const [realVault, realFile] = await Promise.all([
+        fs.promises.realpath(vaultPath),
+        fs.promises.realpath(fullPath),
+      ]);
+      const realRelative = path.relative(realVault, realFile);
+      if (realRelative === '..' || realRelative.startsWith(`..${path.sep}`) || path.isAbsolute(realRelative)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      if (!(await fs.promises.stat(realFile)).isFile()) {
         return new Response('Not Found', { status: 404 });
       }
 
@@ -1851,67 +1831,62 @@ app.whenReady().then(() => {
           : {}),
       };
 
-      // Reject disguised or malicious active-content PDFs before serving to PDF viewer iframe
+      file = await fs.promises.open(realFile, 'r');
+      const stat = await file.stat();
+      let fileSize = stat.size;
+      let pdfData;
       if (ext === '.pdf') {
-        if (!hasValidPdfMagicHeaderFile(fullPath)) {
-          return new Response('Forbidden: Invalid PDF signature', { status: 403, headers: securityHeaders });
+        if (fileSize > MAX_PDF_SCAN_FILE_BYTES) {
+          return new Response('Forbidden: PDF exceeds security scan limit', { status: 403, headers: securityHeaders });
         }
-        const pdfScan = inspectPdfFileSecurity(fullPath);
-        if (!pdfScan.safe) {
-          return new Response('Forbidden: Unsafe PDF active content blocked', {
-            status: 403,
-            headers: securityHeaders,
-          });
+        // Serve the validated bytes, including for range requests.
+        pdfData = Buffer.alloc(fileSize);
+        let offset = 0;
+        while (offset < pdfData.length) {
+          const { bytesRead } = await file.read(pdfData, offset, pdfData.length - offset, offset);
+          if (!bytesRead) break;
+          offset += bytesRead;
         }
-      }
-      const stat = fs.statSync(fullPath);
-      const fileSize = stat.size;
-      const rangeHeader = request.headers.get('range');
-
-      if (rangeHeader) {
-        const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
-        if (match) {
-          const start = match[1] ? parseInt(match[1], 10) : 0;
-          const end = match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
-          if (start >= fileSize || start > end) {
-            return new Response(null, {
-              status: 416,
-              headers: { 'Content-Range': `bytes */${fileSize}`, ...securityHeaders },
-            });
-          }
-          const chunkSize = end - start + 1;
-          const buf = Buffer.alloc(chunkSize);
-          const fd = fs.openSync(fullPath, 'r');
-          try {
-            fs.readSync(fd, buf, 0, chunkSize, start);
-          } finally {
-            fs.closeSync(fd);
-          }
-          return new Response(buf, {
-            status: 206,
-            headers: {
-              'Content-Type': contentType,
-              'Content-Length': String(chunkSize),
-              'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-              'Accept-Ranges': 'bytes',
-              ...securityHeaders,
-            },
-          });
+        pdfData = pdfData.subarray(0, offset);
+        if (!hasValidPdfMagicHeader(pdfData) || !inspectPdfBufferSecurity(pdfData).safe) {
+          return new Response('Forbidden: PDF failed security validation', { status: 403, headers: securityHeaders });
         }
+        fileSize = pdfData.length;
       }
 
-      const data = fs.readFileSync(fullPath);
-      return new Response(data, {
-        status: 200,
-        headers: {
-          'Content-Type': contentType,
-          'Content-Length': String(fileSize),
-          'Accept-Ranges': 'bytes',
-          ...securityHeaders,
-        },
-      });
-    } catch {
+      const headers = {
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+        ...securityHeaders,
+      };
+      const range = request.headers.get('range')?.match(/^bytes=(\d*)-(\d*)$/);
+      let status = 200;
+      let start = 0;
+      let end = fileSize - 1;
+      if (range) {
+        start = range[1] ? Number(range[1]) : Math.max(0, fileSize - Number(range[2]));
+        if (range[1] && range[2]) end = Math.min(end, Number(range[2]));
+        if (start > end || start >= fileSize) {
+          return new Response(null, {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${fileSize}`, ...securityHeaders },
+          });
+        }
+        status = 206;
+        headers['Content-Range'] = `bytes ${start}-${end}/${fileSize}`;
+      }
+      headers['Content-Length'] = String(end - start + 1);
+
+      if (request.method === 'HEAD' || fileSize === 0) return new Response(null, { status, headers });
+      if (pdfData) return new Response(pdfData.subarray(start, end + 1), { status, headers });
+      const stream = Readable.toWeb(file.createReadStream({ start, end }));
+      file = null; // The stream owns and closes the file handle.
+      return new Response(stream, { status, headers });
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return new Response('Not Found', { status: 404 });
       return new Response('Bad Request', { status: 400 });
+    } finally {
+      if (file) await file.close().catch(() => {});
     }
   });
 
@@ -1985,12 +1960,13 @@ ipcMain.handle('vault:chooseFolder', async () => {
   ensureVaultStructure(config.vaultPath, hasNotes);
   saveConfig();
   startVaultWatcher();
+  cloudHydrationManager.reset();
   return {
     vaultPath: config.vaultPath,
     vaultName: path.basename(config.vaultPath),
     cloudStatus: detectCloudDrives(),
-    pages: listAllPages(),
-    folders: listAllFolders(),
+    pages: await listAllPagesAsync(),
+    folders: await listAllFolders(),
   };
 });
 
@@ -2003,7 +1979,17 @@ ipcMain.handle('vault:openInFinder', async (_e, filePath) => {
   return true;
 });
 
-ipcMain.handle('vault:listPages', () => listAllPages());
+ipcMain.handle('vault:listPages', async () => listAllPagesAsync());
+
+ipcMain.handle('vault:getCloudHydrationStatus', () => cloudHydrationManager.getStatus());
+
+ipcMain.handle('vault:retryCloudHydration', async () => {
+  const retried = cloudHydrationManager.retryFailed();
+  if (!retried) {
+    await listAllPagesAsync();
+  }
+  return cloudHydrationManager.getStatus();
+});
 
 ipcMain.handle('vault:listFolders', () => listAllFolders());
 
@@ -2041,7 +2027,7 @@ function resolveExistingVaultSubpath(relativePath) {
   return curDir;
 }
 
-ipcMain.handle('vault:renameFolder', (_e, { oldPath, newName }) => {
+ipcMain.handle('vault:renameFolder', async (_e, { oldPath, newName }) => {
   const cleanOld = normalizeRelativeFolder(oldPath);
   const cleanBase = sanitizeFilename(newName);
   if (!cleanOld || !cleanBase) throw new Error('올바른 폴더 이름을 입력해 주세요.');
@@ -2049,15 +2035,15 @@ ipcMain.handle('vault:renameFolder', (_e, { oldPath, newName }) => {
   if (!srcFull || !fs.existsSync(srcFull)) throw new Error('원본 폴더를 찾을 수 없습니다.');
   const destFull = path.join(path.dirname(srcFull), cleanBase);
   if (path.resolve(srcFull) === path.resolve(destFull)) {
-    return { folders: listAllFolders(), pages: listAllPages() };
+    return { folders: await listAllFolders(), pages: await listAllPagesAsync() };
   }
   if (fs.existsSync(destFull)) throw new Error('같은 이름의 폴더가 이미 존재합니다.');
   lastSelfWriteAt = Date.now();
   fs.renameSync(srcFull, destFull);
-  return { folders: listAllFolders(), pages: listAllPages() };
+  return { folders: await listAllFolders(), pages: await listAllPagesAsync() };
 });
 
-ipcMain.handle('vault:moveFolder', (_e, { sourcePath, targetParentPath }) => {
+ipcMain.handle('vault:moveFolder', async (_e, { sourcePath, targetParentPath }) => {
   const cleanSrc = normalizeRelativeFolder(sourcePath);
   const cleanTargetParent = normalizeRelativeFolder(targetParentPath || '');
   if (!cleanSrc) throw new Error('이동할 폴더 경로가 올바르지 않습니다.');
@@ -2076,14 +2062,14 @@ ipcMain.handle('vault:moveFolder', (_e, { sourcePath, targetParentPath }) => {
   fs.mkdirSync(destParentFull, { recursive: true });
   const destFull = path.join(destParentFull, folderBase);
   if (path.resolve(srcFull).normalize('NFC') === path.resolve(destFull).normalize('NFC')) {
-    return { folders: listAllFolders(), pages: listAllPages() };
+    return { folders: await listAllFolders(), pages: await listAllPagesAsync() };
   }
   if (fs.existsSync(destFull)) {
     throw new Error('대상 위치에 같은 이름의 폴더가 이미 존재합니다.');
   }
   lastSelfWriteAt = Date.now();
   fs.renameSync(srcFull, destFull);
-  return { folders: listAllFolders(), pages: listAllPages() };
+  return { folders: await listAllFolders(), pages: await listAllPagesAsync() };
 });
 
 ipcMain.handle('vault:deleteFolder', async (_e, relativePath) => {
@@ -2111,7 +2097,7 @@ ipcMain.handle('vault:deleteFolder', async (_e, relativePath) => {
     }
     throw err;
   }
-  return { folders: listAllFolders(), pages: listAllPages() };
+  return { folders: await listAllFolders(), pages: await listAllPagesAsync() };
 });
 
 ipcMain.handle('vault:openFolderInExplorer', (_e, relativePath) => {
@@ -2125,13 +2111,17 @@ ipcMain.handle('vault:openFolderInExplorer', (_e, relativePath) => {
 
 ipcMain.handle('vault:savePage', (_e, page) => savePageToDisk(page));
 
-ipcMain.handle('vault:deletePagePermanently', (_e, pageId) => {
+ipcMain.handle('vault:deletePagePermanently', async (_e, pageId) => {
+  const vaultPath = config.vaultPath;
   // Strictly search ONLY inside .trash/ so an ID collision can NEVER delete an active vault note!
-  const trashDir = path.join(config.vaultPath, '.trash');
-  const filePath = findFileByIdInDir(trashDir, pageId, false);
-  if (filePath && isPathInsideVault(filePath, trashDir) && fs.existsSync(filePath)) {
+  const trashDir = path.join(vaultPath, '.trash');
+  const filePath = await findFileById(pageId, { trashOnly: true, vaultPath });
+  if (filePath && isPathInsideVault(filePath, trashDir)) {
+    const raw = await readFileAsyncWithTimeout(filePath);
+    if (matter(raw).data.id !== pageId || config.vaultPath !== vaultPath) return false;
     lastSelfWriteAt = Date.now();
-    fs.unlinkSync(filePath);
+    await fs.promises.unlink(filePath);
+    getPagePathIndex(vaultPath).trash.delete(pageId);
     return true;
   }
   return false;
@@ -2227,7 +2217,7 @@ ipcMain.handle('vault:importMarkdown', async () => {
         createdAt: nowIso,
         updatedAt: nowIso,
       };
-      const saved = savePageToDisk(page);
+      const saved = await savePageToDisk(page);
       imported.push(saved);
     } catch (err) {
       console.error('Failed to import:', srcPath, err);
@@ -2460,12 +2450,13 @@ ipcMain.handle('cloud:connectDrive', async (_e, { targetPath, copyExisting = tru
   ensureVaultStructure(config.vaultPath, targetAlreadyHasNotes);
   saveConfig();
   startVaultWatcher();
+  cloudHydrationManager.reset();
   return {
     vaultPath: config.vaultPath,
     vaultName: path.basename(config.vaultPath),
     cloudStatus: detectCloudDrives(),
-    pages: listAllPages(),
-    folders: listAllFolders(),
+    pages: await listAllPagesAsync(),
+    folders: await listAllFolders(),
     loadedExistingCount: targetAlreadyHasNotes ? countMarkdownFiles(targetPath) : 0,
   };
 });
@@ -2488,19 +2479,18 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl, mode = 'sync' }) => {
     },
   });
 
-  const nowIso = new Date().toISOString();
-  config.cloud = { ...(config.cloud || {}), lastGitSyncAt: nowIso };
-  saveConfig();
+  if (syncRes.status === 'complete') {
+    config.cloud = { ...(config.cloud || {}), lastGitSyncAt: new Date().toISOString() };
+    saveConfig();
+  }
   ensureVaultStructure(cwd, true);
 
   return {
     ok: true,
-    message: syncRes.message,
-    conflictCopies: syncRes.conflictCopies || [],
-    skippedLargeFiles: syncRes.skippedLargeFiles || [],
-    lastGitSyncAt: nowIso,
-    pages: listAllPages(),
-    folders: listAllFolders(),
+    ...syncRes,
+    lastGitSyncAt: config.cloud?.lastGitSyncAt || null,
+    pages: await listAllPagesAsync(),
+    folders: await listAllFolders(),
   };
 });
 
@@ -2513,8 +2503,8 @@ ipcMain.handle('vault:reload', async () => {
   }
   ensureVaultStructure(config.vaultPath, true);
   return {
-    pages: listAllPages(),
-    folders: listAllFolders(),
+    pages: await listAllPagesAsync(),
+    folders: await listAllFolders(),
     cloudStatus: detectCloudDrives(),
   };
 });
@@ -2547,13 +2537,15 @@ ipcMain.handle('history:saveNow', (_e, page) => {
 });
 
 ipcMain.handle('history:listGit', async (_e, pageId) => {
-  const filePath = findFileById(pageId);
-  return listGitCommitsForFile(config.vaultPath, filePath);
+  const vaultPath = config.vaultPath;
+  const filePath = await findFileById(pageId, { vaultPath });
+  return listGitCommitsForFile(vaultPath, filePath);
 });
 
 ipcMain.handle('history:readGitCommit', async (_e, { pageId, commitHash }) => {
-  const filePath = findFileById(pageId);
-  return readFileAtGitCommit(config.vaultPath, filePath, commitHash);
+  const vaultPath = config.vaultPath;
+  const filePath = await findFileById(pageId, { vaultPath });
+  return readFileAtGitCommit(vaultPath, filePath, commitHash);
 });
 
 ipcMain.handle('vault:exportPDF', async (_e, { title }) => {
@@ -2698,8 +2690,8 @@ function escapeICS(text) {
     .replace(/;/g, '\\;');
 }
 
-function getScheduledItems({ from, to, includeDone = false } = {}) {
-  const pages = listAllPages().filter((p) => !p.isTrashed);
+async function getScheduledItems({ from, to, includeDone = false } = {}) {
+  const pages = (await listAllPagesAsync()).filter((p) => !p.isTrashed);
   const dbMap = new Map(pages.filter((p) => p.type === 'database').map((db) => [db.id, db.title]));
   const items = [];
   for (const p of pages) {
@@ -2904,7 +2896,7 @@ function startAgentBridgeServer() {
       }
 
       if (req.method === 'GET' && pathname === '/api/schedule.ics') {
-        const items = getScheduledItems({ includeDone: true });
+        const items = await getScheduledItems({ includeDone: true });
         const ics = buildScheduleICS(items);
         res.writeHead(200, {
           'Content-Type': 'text/calendar; charset=utf-8',
@@ -2918,7 +2910,7 @@ function startAgentBridgeServer() {
         const tagFilter = (urlObj.searchParams.get('tag') || '').replace(/^#/, '').trim().toLowerCase();
         const catFilter = (urlObj.searchParams.get('category') || '').trim().toLowerCase();
         const q = (urlObj.searchParams.get('q') || '').trim().toLowerCase();
-        const pages = listAllPages()
+        const pages = (await listAllPagesAsync())
           .filter((p) => !p.isTrashed)
           .filter((p) => (!folderFilter ? true : (p.folder || '').startsWith(folderFilter)))
           .filter((p) => {
@@ -2946,7 +2938,7 @@ function startAgentBridgeServer() {
             yamlMeta: p.yamlMeta,
             updatedAt: p.updatedAt,
           }));
-        return sendJson(200, { folders: listAllFolders(), count: pages.length, pages });
+        return sendJson(200, { folders: await listAllFolders(), count: pages.length, pages });
       }
 
       if (req.method === 'GET' && pathname === '/api/search') {
@@ -2954,7 +2946,7 @@ function startAgentBridgeServer() {
         const limit = Math.min(50, Math.max(1, parseInt(urlObj.searchParams.get('limit') || '10', 10) || 10));
         if (!q) return sendJson(200, { query: '', count: 0, results: [] });
         const results = [];
-        for (const p of listAllPages()) {
+        for (const p of (await listAllPagesAsync())) {
           if (p.isTrashed) continue;
           const titleMatch = (p.title || '').toLowerCase().includes(q);
           const lines = (p.content || '').split('\n');
@@ -2979,13 +2971,13 @@ function startAgentBridgeServer() {
 
       if (req.method === 'POST' && /^\/api\/pages\/[^/]+\/append$/.test(pathname)) {
         const pageId = decodeURIComponent(pathname.slice('/api/pages/'.length, -'/append'.length));
-        const existing = listAllPages().find((p) => p.id === pageId && !p.isTrashed);
+        const existing = (await listAllPagesAsync()).find((p) => p.id === pageId && !p.isTrashed);
         if (!existing) return sendJson(404, { error: 'Page not found' });
         const body = await readJsonBody(req);
         const snippet = String(body.markdown || '').trim();
         if (!snippet) return sendJson(400, { error: 'markdown is required' });
         const sep = existing.content.trim().length > 0 ? '\n\n' : '';
-        const saved = savePageToDisk({
+        const saved = await savePageToDisk({
           ...existing,
           content: `${existing.content.trimEnd()}${sep}${snippet}\n`,
         });
@@ -2995,7 +2987,7 @@ function startAgentBridgeServer() {
 
       if (req.method === 'GET' && pathname.startsWith('/api/pages/')) {
         const pageId = decodeURIComponent(pathname.slice('/api/pages/'.length));
-        const page = listAllPages().find((p) => p.id === pageId && !p.isTrashed);
+        const page = (await listAllPagesAsync()).find((p) => p.id === pageId && !p.isTrashed);
         if (!page) return sendJson(404, { error: 'Page not found' });
         return sendJson(200, page);
       }
@@ -3035,14 +3027,14 @@ function startAgentBridgeServer() {
           createdAt: nowIso,
           updatedAt: nowIso,
         };
-        const saved = savePageToDisk(newPage);
+        const saved = await savePageToDisk(newPage);
         notifyVaultUpdated();
         return sendJson(201, saved);
       }
 
       if (req.method === 'PATCH' && pathname.startsWith('/api/pages/')) {
         const pageId = decodeURIComponent(pathname.slice('/api/pages/'.length));
-        const existing = listAllPages().find((p) => p.id === pageId && !p.isTrashed);
+        const existing = (await listAllPagesAsync()).find((p) => p.id === pageId && !p.isTrashed);
         if (!existing) return sendJson(404, { error: 'Page not found' });
         const body = await readJsonBody(req);
         const updated = {
@@ -3056,16 +3048,16 @@ function startAgentBridgeServer() {
             ? { yamlMeta: { ...(existing.yamlMeta || {}), ...body.yamlMeta } }
             : {}),
         };
-        const saved = savePageToDisk(updated);
+        const saved = await savePageToDisk(updated);
         notifyVaultUpdated();
         return sendJson(200, saved);
       }
 
       if (req.method === 'DELETE' && pathname.startsWith('/api/pages/')) {
         const pageId = decodeURIComponent(pathname.slice('/api/pages/'.length));
-        const existing = listAllPages().find((p) => p.id === pageId && !p.isTrashed);
+        const existing = (await listAllPagesAsync()).find((p) => p.id === pageId && !p.isTrashed);
         if (!existing) return sendJson(404, { error: 'Page not found' });
-        const trashed = savePageToDisk({
+        const trashed = await savePageToDisk({
           ...existing,
           isTrashed: true,
           isFavorite: false,
@@ -3076,7 +3068,7 @@ function startAgentBridgeServer() {
       }
 
       if (req.method === 'GET' && pathname === '/api/folders') {
-        const folders = listAllFolders();
+        const folders = await listAllFolders();
         return sendJson(200, { count: folders.length, folders });
       }
 
@@ -3087,13 +3079,13 @@ function startAgentBridgeServer() {
         lastSelfWriteAt = Date.now();
         fs.mkdirSync(path.join(config.vaultPath, clean), { recursive: true });
         notifyVaultUpdated();
-        return sendJson(201, { ok: true, path: clean, folders: listAllFolders() });
+        return sendJson(201, { ok: true, path: clean, folders: await listAllFolders() });
       }
 
       if (req.method === 'GET' && pathname === '/api/tags') {
         const tagCounts = {};
         const categoryCounts = {};
-        for (const p of listAllPages()) {
+        for (const p of (await listAllPagesAsync())) {
           if (p.isTrashed) continue;
           const seen = new Set();
           if (Array.isArray(p.props?.tags)) {
@@ -3115,12 +3107,12 @@ function startAgentBridgeServer() {
         const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
         const dateStr = (urlObj.searchParams.get('date') || localToday).slice(0, 10);
         const dailyTitle = `${dateStr} 오늘의 노트`;
-        const existing = listAllPages().find(
+        const existing = (await listAllPagesAsync()).find(
           (p) => !p.isTrashed && (p.title === dailyTitle || p.title === dateStr || p.id === `pg_daily_${dateStr}`)
         );
         if (existing) return sendJson(200, existing);
         const nowIso = now.toISOString();
-        const created = savePageToDisk({
+        const created = await savePageToDisk({
           id: `pg_daily_${dateStr}`,
           title: dailyTitle,
           icon: '☀️',
@@ -3148,16 +3140,16 @@ function startAgentBridgeServer() {
         const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
         const dailyTitle = `${todayStr} 오늘의 노트`;
         const entry = `- **${timeStr}** ${memo}`;
-        const existing = listAllPages().find(
+        const existing = (await listAllPagesAsync()).find(
           (p) => !p.isTrashed && (p.title === dailyTitle || p.title === todayStr || p.id === `pg_daily_${todayStr}`)
         );
         const nowIso = now.toISOString();
         const saved = existing
-          ? savePageToDisk({
+          ? await savePageToDisk({
               ...existing,
               content: existing.content.trimEnd() ? `${existing.content.trimEnd()}\n${entry}\n` : `${entry}\n`,
             })
-          : savePageToDisk({
+          : await savePageToDisk({
               id: `pg_daily_${todayStr}`,
               title: dailyTitle,
               icon: '☀️',
@@ -3179,7 +3171,7 @@ function startAgentBridgeServer() {
       if (req.method === 'GET' && pathname === '/api/todos') {
         const includeDone = urlObj.searchParams.get('includeDone') === 'true';
         const todos = [];
-        for (const p of listAllPages()) {
+        for (const p of (await listAllPagesAsync())) {
           if (p.isTrashed) continue;
           const lines = (p.content || '').split('\n');
           lines.forEach((line, idx) => {
@@ -3204,14 +3196,14 @@ function startAgentBridgeServer() {
         const title = (urlObj.searchParams.get('title') || '').trim().toLowerCase();
         if (!title) return sendJson(200, { count: 0, pages: [] });
         const needle = `[[${title}]]`;
-        const matches = listAllPages()
+        const matches = (await listAllPagesAsync())
           .filter((p) => !p.isTrashed && (p.content || '').toLowerCase().includes(needle))
           .map((p) => ({ id: p.id, title: p.title, folder: p.folder || '', updatedAt: p.updatedAt }));
         return sendJson(200, { count: matches.length, pages: matches });
       }
 
       if (req.method === 'GET' && pathname === '/api/databases') {
-        const active = listAllPages().filter((p) => !p.isTrashed);
+        const active = (await listAllPagesAsync()).filter((p) => !p.isTrashed);
         const dbs = active
           .filter((p) => p.type === 'database')
           .map((db) => ({
@@ -3229,7 +3221,7 @@ function startAgentBridgeServer() {
         const from = urlObj.searchParams.get('from') || undefined;
         const to = urlObj.searchParams.get('to') || undefined;
         const includeDone = urlObj.searchParams.get('includeDone') === 'true';
-        const items = getScheduledItems({ from, to, includeDone });
+        const items = await getScheduledItems({ from, to, includeDone });
         return sendJson(200, { count: items.length, items });
       }
 
@@ -3238,7 +3230,7 @@ function startAgentBridgeServer() {
         if (!body.title || !body.dueDate) {
           return sendJson(400, { error: 'title and dueDate (YYYY-MM-DD) are required' });
         }
-        const all = listAllPages().filter((p) => !p.isTrashed);
+        const all = (await listAllPagesAsync()).filter((p) => !p.isTrashed);
         const targetDb =
           (body.databaseId && all.find((p) => p.id === body.databaseId && p.type === 'database')) ||
           all.find((p) => p.type === 'database') ||
@@ -3267,7 +3259,7 @@ function startAgentBridgeServer() {
           createdAt: nowIso,
           updatedAt: nowIso,
         };
-        const saved = savePageToDisk(taskPage);
+        const saved = await savePageToDisk(taskPage);
         notifyVaultUpdated();
         return sendJson(201, saved);
       }
@@ -3319,7 +3311,7 @@ ipcMain.handle('bridge:setEnabled', async (_e, enabled) => {
 });
 
 ipcMain.handle('schedule:exportICS', async () => {
-  const items = getScheduledItems({ includeDone: true });
+  const items = await getScheduledItems({ includeDone: true });
   const ics = buildScheduleICS(items);
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'Folio 일정 캘린더(.ics) 내보내기',
@@ -3491,7 +3483,7 @@ ipcMain.handle('bridge:testConnection', async () => {
     throw new Error(`브릿지 응답 오류 (HTTP ${res.status})`);
   }
   const sched = await res.json();
-  const pageCount = listAllPages().filter((p) => !p.isTrashed).length;
+  const pageCount = (await listAllPagesAsync()).filter((p) => !p.isTrashed).length;
   return {
     ok: true,
     bridgeStatus,
@@ -3732,7 +3724,7 @@ ipcMain.handle('vault:importDocuments', async () => {
         createdAt: nowIso,
         updatedAt: nowIso,
       };
-      const saved = savePageToDisk(page);
+      const saved = await savePageToDisk(page);
       imported.push(saved);
     } catch (err) {
       console.error('Failed to import document:', srcPath, err);
@@ -3840,12 +3832,12 @@ ipcMain.handle('vault:aiRefineDocument', async (_e, payload) => {
   };
 });
 
-function checkDueRemindersOnStartup() {
+async function checkDueRemindersOnStartup() {
   try {
     if (!Notification.isSupported()) return;
     const now = new Date();
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const dueItems = getScheduledItems({ to: today, includeDone: false });
+    const dueItems = await getScheduledItems({ to: today, includeDone: false });
     if (dueItems.length === 0) return;
     const titles = dueItems
       .slice(0, 3)

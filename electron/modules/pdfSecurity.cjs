@@ -222,6 +222,7 @@ function inspectPdfFileSecurity(filePath) {
 }
 
 module.exports = {
+  MAX_PDF_SCAN_FILE_BYTES,
   hasValidPdfMagicHeader,
   hasValidPdfMagicHeaderFile,
   decodePdfNameHexEscapes,

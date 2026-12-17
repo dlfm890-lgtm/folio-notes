@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('folio', {
   connectCloudDrive: (payload) => ipcRenderer.invoke('cloud:connectDrive', payload),
   syncGit: (payload) => ipcRenderer.invoke('cloud:syncGit', payload),
   reloadVault: () => ipcRenderer.invoke('vault:reload'),
+  getCloudHydrationStatus: () => ipcRenderer.invoke('vault:getCloudHydrationStatus'),
+  retryCloudHydration: () => ipcRenderer.invoke('vault:retryCloudHydration'),
   listHistory: (pageId) => ipcRenderer.invoke('history:list', pageId),
   saveHistoryNow: (page) => ipcRenderer.invoke('history:saveNow', page),
   listGitHistory: (pageId) => ipcRenderer.invoke('history:listGit', pageId),
@@ -64,6 +66,11 @@ contextBridge.exposeInMainWorld('folio', {
     const listener = () => callback();
     ipcRenderer.on('vault:changed', listener);
     return () => ipcRenderer.removeListener('vault:changed', listener);
+  },
+  onCloudHydrationProgress: (callback) => {
+    const listener = (_e, status) => callback(status);
+    ipcRenderer.on('vault:cloudHydrationProgress', listener);
+    return () => ipcRenderer.removeListener('vault:cloudHydrationProgress', listener);
   },
   onOpenQuickCapture: (callback) => {
     const listener = () => callback();

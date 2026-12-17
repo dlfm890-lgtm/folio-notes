@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FilePlus2, Database, ArrowUpCircle, ExternalLink, X, Plus, Minimize2, ArrowLeftRight, Search, ChevronDown } from 'lucide-react';
-import { AISettings, CloudStatus, ItemProps, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from './types';
+import { AISettings, CloudHydrationStatus, CloudStatus, ItemProps, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from './types';
 import { DEFAULT_STATUSES, PAGE_TEMPLATES, THEME_PRESETS } from './constants/presets';
 import { blocksToMarkdown, markdownToBlocks } from './utils/markdown';
 import { storage } from './utils/storage';
@@ -118,6 +118,8 @@ export const App: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [cloudHydration, setCloudHydration] = useState<CloudHydrationStatus | null>(null);
+  const [hydrationBannerDismissed, setHydrationBannerDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
   const [aiSettings, setAiSettings] = useState<AISettings>({
@@ -135,6 +137,7 @@ export const App: React.FC = () => {
   });
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
   const [toast, setToast] = useState<string | null>(null);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const saveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -356,7 +359,8 @@ export const App: React.FC = () => {
           if (curId && res.pages.some((p) => p.id === curId && !p.isTrashed)) return curId;
           return res.pages.find((p) => !p.isTrashed)?.id || null;
         });
-        showToast(res.message, (res as any).conflictCopies?.length ? 5200 : 3200);
+        setSyncWarning(res.status === 'partial' ? res.message : null);
+        if (res.status !== 'partial') showToast(res.message, res.conflictCopies?.length ? 6500 : 3200);
         return;
       }
       if (cloudStatus && cloudStatus.activeProvider !== 'local') {
@@ -399,6 +403,23 @@ export const App: React.FC = () => {
       setFolders(reloadedFolders);
     });
     return unsubscribe;
+  }, []);
+
+  // Listen for background iCloud / OneDrive placeholder download progress
+  useEffect(() => {
+    if (!window.folio?.onCloudHydrationProgress) return;
+    window.folio
+      .getCloudHydrationStatus?.()
+      .then((st) => {
+        if (st && (st.active || st.failed > 0)) setCloudHydration(st);
+      })
+      .catch(() => {});
+    return window.folio.onCloudHydrationProgress((status) => {
+      setCloudHydration(status);
+      if (status.active || status.failed > 0) {
+        setHydrationBannerDismissed(false);
+      }
+    });
   }, []);
 
   // Listen for macOS Global Quick Capture shortcut (Option+Shift+N)
@@ -1556,6 +1577,57 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        {cloudHydration && !hydrationBannerDismissed && (cloudHydration.active || cloudHydration.failed > 0) && (
+          <div
+            className={`flex items-center justify-between gap-3 px-4 py-2 text-white text-[12.5px] shrink-0 ${
+              cloudHydration.active ? 'bg-blue-600' : 'bg-amber-600'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {cloudHydration.active ? (
+                <>
+                  <span className="inline-block w-3.5 h-3.5 rounded-full border-2 border-white/40 border-t-white animate-spin shrink-0" />
+                  <span className="truncate">
+                    <strong>
+                      클라우드 노트 내려받는 중 ({cloudHydration.completed + cloudHydration.failed}/{cloudHydration.total})
+                    </strong>
+                    {cloudHydration.currentFile ? ` · ${cloudHydration.currentFile}` : ''} — 이미 PC에 저장된 노트는 지금 바로 열 수 있습니다.
+                  </span>
+                </>
+              ) : (
+                <span className="truncate">
+                  <strong>클라우드 노트 {cloudHydration.failed}개 다운로드 대기 중</strong>
+                  {cloudHydration.failedFiles?.length > 0
+                    ? ` (${cloudHydration.failedFiles.slice(0, 2).map((f) => f.title).join(', ')}${
+                        cloudHydration.failedFiles.length > 2 ? ` 외 ${cloudHydration.failedFiles.length - 2}개` : ''
+                      })`
+                    : ''}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {!cloudHydration.active && cloudHydration.failed > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.folio?.retryCloudHydration?.();
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-white text-amber-800 hover:bg-amber-50 font-semibold text-[12px]"
+                >
+                  다시 시도
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setHydrationBannerDismissed(true)}
+                className="p-1 rounded hover:bg-white/15"
+                title="닫기"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
         {updateInfo?.hasUpdate && !updateBannerDismissed && (
           <div className="flex items-center justify-between gap-3 px-4 py-2 bg-emerald-600 text-white text-[12.5px] shrink-0">
             <div className="flex items-center gap-2 min-w-0">
@@ -2246,7 +2318,7 @@ export const App: React.FC = () => {
           setActivePageId(first?.id || null);
           showToast('클라우드 동기화 보관함으로 전환되었습니다.');
         }}
-        onGitSynced={(reloadedPages, msg, reloadedFolders) => {
+        onGitSynced={(reloadedPages, msg, reloadedFolders, status) => {
           setPages(reloadedPages);
           if (reloadedFolders) setFolders(reloadedFolders);
           setActivePageId((curId) => {
@@ -2256,7 +2328,8 @@ export const App: React.FC = () => {
             const first = reloadedPages.find((p) => !p.isTrashed);
             return first?.id || null;
           });
-          showToast(msg);
+          setSyncWarning(status === 'partial' ? msg : null);
+          if (status !== 'partial') showToast(msg);
         }}
         onChooseCustomFolder={handleChooseVault}
       />
@@ -2367,6 +2440,14 @@ export const App: React.FC = () => {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
+      {syncWarning && !cloudOpen && (
+        <div role="status" className="fixed top-5 right-5 z-50 w-[min(34rem,calc(100vw-2.5rem))] rounded-xl border border-amber-500/40 bg-[var(--bg-sidebar)] px-4 py-3 text-[13px] shadow-xl">
+          <div className="flex items-start gap-3">
+            <p className="max-h-[28vh] flex-1 overflow-auto break-words">{syncWarning}</p>
+            <button type="button" className="shrink-0 underline" onClick={() => setSyncWarning(null)}>닫기</button>
+          </div>
+        </div>
+      )}
       {/* Toast Notification */}
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-[13px] font-medium shadow-2xl">

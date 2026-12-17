@@ -26,7 +26,7 @@ interface CloudSyncModalProps {
     pages: PageDoc[];
     folders?: string[];
   }) => void;
-  onGitSynced: (pages: PageDoc[], message: string, folders?: string[]) => void;
+  onGitSynced: (pages: PageDoc[], message: string, folders?: string[], status?: 'complete' | 'partial' | 'pull' | 'local') => void;
   onChooseCustomFolder: () => void;
 }
 
@@ -53,7 +53,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [copyExisting, setCopyExisting] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [gitRemote, setGitRemote] = useState('');
-  const [message, setMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [message, setMessage] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -144,10 +144,10 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     setMessage(null);
     try {
       const res = await storage.syncGit(gitRemote, mode);
-      onGitSynced(res.pages, res.message, res.folders);
+      onGitSynced(res.pages, res.message, res.folders, res.status);
       const updated = await storage.getCloudStatus();
       setStatus(updated);
-      setMessage({ kind: 'ok', text: res.message });
+      setMessage({ kind: res.status === 'partial' || res.status === 'local' ? 'warn' : 'ok', text: res.message });
     } catch (err: any) {
       setMessage({
         kind: 'err',
@@ -276,6 +276,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               className={`px-3.5 py-2.5 rounded-xl text-[12.5px] flex items-start gap-2 ${
                 message.kind === 'ok'
                   ? 'bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                  : message.kind === 'warn'
+                  ? 'bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-amber-300'
                   : 'bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-300'
               }`}
             >
@@ -284,7 +286,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               ) : (
                 <AlertCircle size={15} className="mt-0.5 shrink-0" />
               )}
-              <span>{message.text}</span>
+              <span role="status" className="max-h-40 overflow-auto break-all">{message.text}</span>
             </div>
           )}
 
@@ -446,7 +448,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               </h3>
               {status?.lastGitSyncAt && (
                 <span className="text-[11px] text-[var(--text-muted)]">
-                  최근 동기화: {new Date(status.lastGitSyncAt).toLocaleString('ko-KR')}
+                  최근 전체 업로드: {new Date(status.lastGitSyncAt).toLocaleString('ko-KR')}
                 </span>
               )}
             </div>

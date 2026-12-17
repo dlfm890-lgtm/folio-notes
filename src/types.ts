@@ -332,7 +332,9 @@ export interface FolioBridge {
   syncGit: (payload: { remoteUrl?: string; mode?: 'sync' | 'pull' }) => Promise<{
     ok: boolean;
     message: string;
-    lastGitSyncAt: string;
+    status: 'complete' | 'partial' | 'pull' | 'local';
+    conflictCopies?: string[];
+    lastGitSyncAt: string | null;
     pages: PageDoc[];
     folders?: string[];
   }>;
@@ -341,6 +343,8 @@ export interface FolioBridge {
     folders: string[];
     cloudStatus: CloudStatus;
   }>;
+  getCloudHydrationStatus?: () => Promise<CloudHydrationStatus>;
+  retryCloudHydration?: () => Promise<CloudHydrationStatus>;
   checkForUpdates: () => Promise<UpdateCheckResult>;
   getAgentBridgeStatus: () => Promise<AgentBridgeStatus>;
   setAgentBridgeEnabled: (enabled: boolean) => Promise<AgentBridgeStatus>;
@@ -378,7 +382,17 @@ export interface FolioBridge {
   }) => Promise<{ commitHash: string; title: string; content: string; raw: string }>;
   exportPDF: (payload: { title: string }) => Promise<string | false>;
   onVaultChanged?: (callback: () => void) => () => void;
+  onCloudHydrationProgress?: (callback: (status: CloudHydrationStatus) => void) => () => void;
   onOpenQuickCapture?: (callback: () => void) => () => void;
+}
+
+export interface CloudHydrationStatus {
+  active: boolean;
+  total: number;
+  completed: number;
+  failed: number;
+  currentFile: string;
+  failedFiles: Array<{ filePath: string; title: string; folder?: string; error: string }>;
 }
 
 declare global {

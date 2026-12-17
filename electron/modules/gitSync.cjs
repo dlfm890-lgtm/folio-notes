@@ -94,12 +94,51 @@ function ensureSafeGitignore(cwd) {
   }
 }
 
-function isForbiddenGitPath(relPosixPath) {
+function isCryptographicPrivateKeyFile(absPath) {
+  let fd = null;
+  try {
+    if (!fs.existsSync(absPath)) return false;
+    const st = fs.lstatSync(absPath);
+    if (!st.isFile()) return false; // macOS Keynote bundle directory is NOT a PEM key
+    if (st.size > 1024 * 1024) return false; // Private keys are small text files; >1MB .key is Keynote/binary
+    fd = fs.openSync(absPath, 'r');
+    const head = Buffer.alloc(64);
+    const n = fs.readSync(fd, head, 0, 64, 0);
+    // Apple Keynote single-file .key is a ZIP archive starting with PK\x03\x04
+    if (n >= 4 && head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04) {
+      return false;
+    }
+    const text = head.subarray(0, n).toString('utf8').trimStart();
+    return (
+      text.startsWith('-----BEGIN') ||
+      text.startsWith('PuTTY-User-Key-File') ||
+      text.startsWith('openssh-key-v1')
+    );
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
+ * Classify whether a path should be skipped during Git staging:
+ * - 'system': internal/OS junk (.DS_Store, .trash, .history, *.tmp, .*.icloud) -> skip silently
+ * - 'security': real secrets/keys (.env, .pem, PEM private .key, credentials/secret JSON) -> skip WITH user notice
+ * - null: safe to stage (including Apple Keynote .key presentations!)
+ */
+function classifyForbiddenGitPath(relPosixPath, cwd = '') {
   const norm = relPosixPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  if (!norm) return true;
+  if (!norm) return 'system';
   const parts = norm.split('/');
   if (parts.some((seg) => seg === '.git' || seg === '.trash' || seg === '.history')) {
-    return true;
+    return 'system';
   }
   const base = parts[parts.length - 1];
   const lower = base.toLowerCase();
@@ -107,37 +146,54 @@ function isForbiddenGitPath(relPosixPath) {
     base === '.DS_Store' ||
     lower === 'thumbs.db' ||
     lower === 'desktop.ini' ||
-    lower === 'folio-config.json' ||
-    lower === '.env' ||
-    lower.startsWith('.env.') ||
     lower.endsWith('.tmp') ||
     lower.endsWith('.swp') ||
     lower.endsWith('.icloud') ||
-    base.startsWith('~$') ||
+    base.startsWith('~$')
+  ) {
+    return 'system';
+  }
+  if (
+    lower === 'folio-config.json' ||
+    lower === '.env' ||
+    lower.startsWith('.env.') ||
     lower.endsWith('.pem') ||
-    lower.endsWith('.key') ||
     (lower.includes('credentials') && lower.endsWith('.json')) ||
     (lower.includes('secret') && lower.endsWith('.json'))
   ) {
-    return true;
+    return 'security';
   }
-  return false;
+  // Distinguish Apple Keynote (.key ZIP/package) from cryptographic PEM private keys (.key)
+  if (lower.endsWith('.key')) {
+    if (cwd && isCryptographicPrivateKeyFile(path.join(cwd, norm))) {
+      return 'security';
+    }
+    return null;
+  }
+  return null;
+}
+
+function isForbiddenGitPath(relPosixPath, cwd = '') {
+  return classifyForbiddenGitPath(relPosixPath, cwd) !== null;
 }
 
 /**
  * Parse `git status --porcelain=v1 -z -uall` safely with explicit pathspec staging.
- * Stages only safe vault paths and skips forbidden / oversized (>45MB) files.
+ * Stages only safe vault paths (including Apple Keynote .key files <= 45MB) and reports
+ * any skipped oversized (>45MB) or security-blocked files clearly to the user.
  */
 async function stageSafeVaultChanges(cwd, envPath) {
   ensureSafeGitignore(cwd);
   const rawBuf = await execGitBuffer(['status', '--porcelain=v1', '-z', '-uall'], cwd, envPath);
   if (!rawBuf.length) {
-    return { stagedCount: 0, skippedLargeFiles: [] };
+    return { stagedCount: 0, skippedLargeFiles: [], skippedSecurityFiles: [], skippedUnavailableFiles: [] };
   }
 
   const tokens = rawBuf.toString('utf8').split('\0');
   const candidatePaths = new Set();
   const skippedLargeFiles = [];
+  const skippedSecurityFiles = [];
+  const skippedUnavailableFiles = [];
 
   for (let i = 0; i < tokens.length; i++) {
     const entry = tokens[i];
@@ -153,17 +209,27 @@ async function stageSafeVaultChanges(cwd, envPath) {
 
     for (const p of [relPath, origPath]) {
       if (!p) continue;
-      if (isForbiddenGitPath(p)) continue;
+      const reason = classifyForbiddenGitPath(p, cwd);
+      if (reason === 'system') continue;
+      if (reason === 'security') {
+        skippedSecurityFiles.push(path.basename(p));
+        continue;
+      }
       const abs = path.join(cwd, p);
       if (fs.existsSync(abs)) {
         try {
           const st = fs.lstatSync(abs);
-          if (st.isSymbolicLink()) continue;
+          if (st.isSymbolicLink()) {
+            skippedSecurityFiles.push(`${path.basename(p)} (심볼릭 링크)`);
+            continue;
+          }
           if (st.isFile() && st.size > MAX_SAFE_GIT_FILE_BYTES) {
-            skippedLargeFiles.push(p);
+            const mb = (st.size / 1048576).toFixed(1);
+            skippedLargeFiles.push(`${path.basename(p)} (${mb}MB)`);
             continue;
           }
         } catch {
+          skippedUnavailableFiles.push(p);
           continue;
         }
       }
@@ -178,7 +244,7 @@ async function stageSafeVaultChanges(cwd, envPath) {
     await execGitBuffer(['add', '--', ...slice], cwd, envPath);
   }
 
-  return { stagedCount: pathsToStage.length, skippedLargeFiles };
+  return { stagedCount: pathsToStage.length, skippedLargeFiles, skippedSecurityFiles, skippedUnavailableFiles };
 }
 
 async function hasHeadCommit(cwd, envPath) {
@@ -500,6 +566,8 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
 
   let allConflictCopies = [];
   let allSkippedLarge = [];
+  let allSkippedSecurity = [];
+  let allSkippedUnavailable = [];
 
   if (trimmedUrl) {
     try {
@@ -525,13 +593,17 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
       if (preserved.length > 0) {
         const stg = await stageSafeVaultChanges(cwd, envPath);
         allSkippedLarge.push(...stg.skippedLargeFiles);
+        allSkippedSecurity.push(...stg.skippedSecurityFiles);
+        allSkippedUnavailable.push(...stg.skippedUnavailableFiles);
         await commitStagedIfAny(cwd, `Folio local backup (${preserved.length} file(s))`, envPath);
       }
       if (mode === 'pull') {
         return {
-          message: buildSyncSummary(`GitHub(${remoteBranch})에서 클라우드 노트를 안전하게 불러왔습니다`, allConflictCopies, allSkippedLarge),
+          status: 'pull',
+          message: buildSyncSummary(`GitHub(${remoteBranch})에서 클라우드 노트를 안전하게 불러왔습니다`, allConflictCopies, allSkippedLarge, allSkippedSecurity),
           conflictCopies: allConflictCopies,
-          skippedLargeFiles: allSkippedLarge,
+          skippedLargeFiles: Array.from(new Set(allSkippedLarge)),
+          skippedSecurityFiles: Array.from(new Set(allSkippedSecurity)),
         };
       }
     } else {
@@ -540,6 +612,8 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
       const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
       const stg = await stageSafeVaultChanges(cwd, envPath);
       allSkippedLarge.push(...stg.skippedLargeFiles);
+      allSkippedSecurity.push(...stg.skippedSecurityFiles);
+      allSkippedUnavailable.push(...stg.skippedUnavailableFiles);
       await commitStagedIfAny(cwd, `Folio sync ${stamp}`, envPath);
 
       if (remoteBranch) {
@@ -558,13 +632,16 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
 
       if (mode === 'pull') {
         return {
+          status: 'pull',
           message: buildSyncSummary(
             `GitHub(${remoteBranch || 'main'})에서 최신 노트를 안전하게 병합했습니다`,
             allConflictCopies,
-            allSkippedLarge
+            allSkippedLarge,
+            allSkippedSecurity
           ),
           conflictCopies: allConflictCopies,
-          skippedLargeFiles: allSkippedLarge,
+          skippedLargeFiles: Array.from(new Set(allSkippedLarge)),
+          skippedSecurityFiles: Array.from(new Set(allSkippedSecurity)),
         };
       }
     }
@@ -572,6 +649,8 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
     // Stage any remaining safe changes before push (mode === 'sync')
     const postStg = await stageSafeVaultChanges(cwd, envPath);
     allSkippedLarge.push(...postStg.skippedLargeFiles);
+    allSkippedSecurity.push(...postStg.skippedSecurityFiles);
+    allSkippedUnavailable.push(...postStg.skippedUnavailableFiles);
     const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
     await commitStagedIfAny(cwd, `Folio sync ${stamp}`, envPath);
 
@@ -581,16 +660,41 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
       await commitStagedIfAny(cwd, `Folio initial commit ${stamp}`, envPath);
     }
 
+    // Ignored notes and attachments never appear in porcelain status.
+    const ignored = await execGitBuffer(['ls-files', '-z', '--others', '--ignored', '--exclude-standard'], cwd, envPath);
+    const skippedByGit = ignored.toString('utf8').split('\0').filter((file) => {
+      if (!file || /^(?:\.git|\.trash|\.history|node_modules)\//.test(file)) return false;
+      if (!file.endsWith('.icloud') && classifyForbiddenGitPath(file) === 'system') return false;
+      return file.startsWith('_assets/') ||
+        /(?:^|\/)[^/]+\.(?:key|pages|numbers)\//i.test(file) ||
+        /\.(?:md|key|pages|numbers|pdf|pptx?|docx?|hwpx?|xlsx?|png|jpe?g|webp|mp[34]|m4a)(?:\.icloud)?$/i.test(file);
+    });
+
+    const branch = remoteBranch || await execGitText(['symbolic-ref', '--short', 'HEAD'], cwd, envPath);
     try {
-      await execGitText(['push', '-u', 'origin', 'HEAD'], cwd, envPath);
+      await execGitText(['push', '-u', 'origin', `HEAD:refs/heads/${branch}`], cwd, envPath);
     } catch (err) {
       throw new Error(`Git Push 실패: ${err.message}`);
     }
 
+    const skippedOtherFiles = [
+      ...skippedByGit.map((file) => `${file} (${file.endsWith('.icloud') ? '클라우드 다운로드 대기' : 'Git 무시 규칙'})`),
+      ...allSkippedUnavailable.map((file) => `${file} (파일 확인 실패)`),
+    ];
+    const hasSkipped = Boolean(allSkippedLarge.length || allSkippedSecurity.length || skippedOtherFiles.length);
     return {
-      message: buildSyncSummary('GitHub 원격 저장소 양방향 안전 동기화 완료', allConflictCopies, allSkippedLarge),
+      status: hasSkipped ? 'partial' : 'complete',
+      message: buildSyncSummary(
+        hasSkipped ? '일부 파일 업로드 안 됨' : 'GitHub 원격 저장소 양방향 동기화 완료',
+        allConflictCopies,
+        allSkippedLarge,
+        allSkippedSecurity,
+        skippedOtherFiles
+      ),
       conflictCopies: allConflictCopies,
       skippedLargeFiles: Array.from(new Set(allSkippedLarge)),
+      skippedSecurityFiles: Array.from(new Set(allSkippedSecurity)),
+      skippedOtherFiles: Array.from(new Set(skippedOtherFiles)),
     };
   }
 
@@ -598,29 +702,41 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
   if (onBeforeDiskMutation) onBeforeDiskMutation();
   const stg = await stageSafeVaultChanges(cwd, envPath);
   allSkippedLarge.push(...stg.skippedLargeFiles);
+  allSkippedSecurity.push(...stg.skippedSecurityFiles);
+  allSkippedUnavailable.push(...stg.skippedUnavailableFiles);
   const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const committed = await commitStagedIfAny(cwd, `Folio sync ${stamp}`, envPath);
 
   return {
+    status: 'local',
     message: buildSyncSummary(
-      committed ? '로컬 Git 커밋 완료' : '변경된 노트가 없어 최신 상태입니다',
+      committed ? '로컬 Git 커밋 완료 · 원격 저장소 미설정' : '원격 저장소 미설정 · 로컬 변경 없음',
       allConflictCopies,
-      allSkippedLarge
+      allSkippedLarge,
+      allSkippedSecurity
     ),
     conflictCopies: allConflictCopies,
     skippedLargeFiles: Array.from(new Set(allSkippedLarge)),
+    skippedSecurityFiles: Array.from(new Set(allSkippedSecurity)),
   };
 }
 
-function buildSyncSummary(baseMsg, conflictCopies, skippedLargeFiles) {
+function buildSyncSummary(baseMsg, conflictCopies, skippedLargeFiles, skippedSecurityFiles = [], skippedOtherFiles = []) {
   const extras = [];
   const uniqueConflicts = Array.from(new Set(conflictCopies));
   const uniqueLarge = Array.from(new Set(skippedLargeFiles));
+  const uniqueSec = Array.from(new Set(skippedSecurityFiles));
   if (uniqueConflicts.length > 0) {
     extras.push(`충돌 노트 ${uniqueConflicts.length}개는 사본으로 함께 보관됨`);
   }
   if (uniqueLarge.length > 0) {
-    extras.push(`45MB 초과 대용량 파일 ${uniqueLarge.length}개는 Git 커밋에서 제외됨`);
+    extras.push(`45MB 초과로 Git 업로드 제외: ${uniqueLarge.join(', ')}`);
+  }
+  if (uniqueSec.length > 0) {
+    extras.push(`보안 정책으로 제외: ${uniqueSec.join(', ')}`);
+  }
+  if (skippedOtherFiles.length > 0) {
+    extras.push(Array.from(new Set(skippedOtherFiles)).join(', '));
   }
   return extras.length > 0 ? `${baseMsg} (${extras.join(' · ')})` : baseMsg;
 }
