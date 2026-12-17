@@ -1192,9 +1192,7 @@ export const App: React.FC = () => {
         e.preventDefault();
         const cur = pages.find((p) => p.id === activePageId && !p.isTrashed);
         if (cur) {
-          storage.exportPDF(cur.title || '제목 없음').then((saved) => {
-            if (saved) showToast('PDF 파일로 내보냈습니다.');
-          });
+          void handlePrintNote(cur);
         }
       }
     };
@@ -1241,6 +1239,14 @@ export const App: React.FC = () => {
     const parent = pages.find((p) => p.id === activePage.parentId && !p.isTrashed);
     return parent?.type === 'database' ? parent : null;
   }, [pages, activePage]);
+
+  async function handlePrintNote(page: PageDoc) {
+    try {
+      if (await storage.exportPDF(page, pages)) showToast('PDF 파일로 내보냈습니다.');
+    } catch (error) {
+      showToast('PDF 저장 실패 · ' + (error instanceof Error ? error.message : String(error)));
+    }
+  }
 
   const childPages = useMemo(() => {
     if (!activePage) return [];
@@ -1690,8 +1696,7 @@ export const App: React.FC = () => {
             onOpenHistory={() => setHistoryOpen(true)}
             onExportPDF={async () => {
               if (!activePage) return;
-              const res = await storage.exportPDF(activePage.title || '제목 없음');
-              if (res) showToast('PDF 파일로 내보냈습니다.');
+              await handlePrintNote(activePage);
             }}
             onUpdatePageStyle={(patch) => activePage && updatePageById(activePage.id, patch)}
             onToggleFavorite={() =>

@@ -2558,8 +2558,10 @@ ipcMain.handle('vault:exportPDF', async (_e, { title }) => {
   if (result.canceled || !result.filePath) return false;
 
   const pdfData = await mainWindow.webContents.printToPDF({
-    printBackground: true,
+    printBackground: false,
     pageSize: 'A4',
+    preferCSSPageSize: true,
+    margins: { top: 0, bottom: 0, left: 0, right: 0 },
   });
   fs.writeFileSync(result.filePath, pdfData);
   return result.filePath;

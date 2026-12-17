@@ -1,3 +1,4 @@
+import { printNote } from '../components/PrintNote';
 import {
   AgentBridgeStatus,
   AIRunPayload,
@@ -674,13 +675,7 @@ export const storage = {
     throw new Error('데스크톱 앱에서만 Git 커밋 내용을 조회할 수 있습니다.');
   },
 
-  async exportPDF(title: string): Promise<string | false> {
-    if (window.folio) {
-      return window.folio.exportPDF({ title });
-    }
-    window.print();
-    return false;
-  },
+  exportPDF: printNote,
 
   async checkForUpdates(): Promise<UpdateCheckResult> {
     if (window.folio?.checkForUpdates) {
