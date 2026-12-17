@@ -29,9 +29,9 @@ const STARTER_FILENAMES = new Set([
   '개인 지식 보관함 세팅.md',
 ]);
 
-function execGitBuffer(args, cwd, envPath, gitBin = 'git') {
+function execGitBuffer(args, cwd, envPath, gitBin = 'git', input) {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       gitBin || 'git',
       args,
       {
@@ -54,6 +54,10 @@ function execGitBuffer(args, cwd, envPath, gitBin = 'git') {
         resolve(stdout || Buffer.alloc(0));
       }
     );
+    if (input !== undefined) {
+      child.stdin.on('error', () => {}); // execFile reports a Git failure through its callback.
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -570,6 +574,26 @@ function archiveStarterFilesToTrash(cwd) {
  * @param {string} opts.envPath - Extended PATH for locating git binary
  * @param {() => void} [opts.onBeforeDiskMutation] - Callback to bump lastSelfWriteAt watcher guard
  */
+async function describeIgnoredPaths(cwd, envPath, files) {
+  const reasons = new Map();
+  for (let start = 0; start < files.length; start += 25) {
+    let result;
+    try {
+      const paths = files.slice(start, start + 25).join('\0') + '\0';
+      result = await execGitBuffer(['check-ignore', '-v', '-z', '--stdin'], cwd, envPath, 'git', paths);
+    } catch (error) {
+      if (error.code !== 1) continue;
+      result = error.stdout;
+    }
+    const fields = result?.toString('utf8').split('\0') || [];
+    for (let i = 0; i + 3 < fields.length; i += 4) {
+      const [file, line, pattern, ignoredPath] = fields.slice(i, i + 4);
+      if (file && pattern) reasons.set(ignoredPath, `${path.isAbsolute(file) ? path.basename(file) : file}:${line}의 ${pattern}`);
+    }
+  }
+  return reasons;
+}
+
 async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath, onBeforeDiskMutation }) {
   const trimmedUrl = String(remoteUrl || '').trim();
   const isFreshGitRepo = !fs.existsSync(path.join(cwd, '.git'));
@@ -704,15 +728,20 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
       throw new Error(`Git Push 실패: ${err.message}`);
     }
 
+    const ignoredRules = await describeIgnoredPaths(cwd, envPath, skippedByGit.filter(file => !file.endsWith('.icloud')));
     const skippedOtherFiles = [
-      ...skippedByGit.map((file) => `${file} (${file.endsWith('.icloud') ? '클라우드 다운로드 대기' : 'Git 무시 규칙'})`),
+      ...skippedByGit.map(file => {
+        if (file.endsWith('.icloud')) return `${file} — 클라우드 다운로드 대기`;
+        const rule = ignoredRules.get(file);
+        return `${file} — ${rule ? rule + ' 규칙에 따라 제외' : 'Git 무시 규칙에 따라 제외'}`;
+      }),
       ...allSkippedUnavailable.map((file) => `${file} (파일 확인 실패)`),
     ];
     const hasSkipped = Boolean(allSkippedLarge.length || allSkippedSecurity.length || skippedOtherFiles.length);
     return {
       status: hasSkipped ? 'partial' : 'complete',
       message: buildSyncSummary(
-        hasSkipped ? '일부 파일 업로드 안 됨' : 'GitHub 원격 저장소 양방향 동기화 완료',
+        hasSkipped ? '동기화 가능한 파일을 처리했습니다. 아래 파일은 업로드에서 제외됐습니다.' : 'GitHub 원격 저장소 양방향 동기화 완료',
         allConflictCopies,
         allSkippedLarge,
         allSkippedSecurity,
@@ -763,9 +792,9 @@ function buildSyncSummary(baseMsg, conflictCopies, skippedLargeFiles, skippedSec
     extras.push(`보안 정책으로 제외: ${uniqueSec.join(', ')}`);
   }
   if (skippedOtherFiles.length > 0) {
-    extras.push(Array.from(new Set(skippedOtherFiles)).join(', '));
+    extras.push(...new Set(skippedOtherFiles));
   }
-  return extras.length > 0 ? `${baseMsg} (${extras.join(' · ')})` : baseMsg;
+  return [baseMsg, ...extras].join('\n');
 }
 
 module.exports = {

@@ -1750,7 +1750,7 @@ export const App: React.FC = () => {
         {syncWarning && !cloudOpen && (
           <div role="status" className="shrink-0 mx-3 my-1 rounded-xl border border-amber-500/40 bg-[var(--bg-sidebar)] px-4 py-3 text-[13px] shadow-xl">
             <div className="flex items-start gap-3">
-              <p className="max-h-[28vh] flex-1 overflow-auto break-words">{syncWarning}</p>
+              <p className="max-h-[28vh] flex-1 overflow-auto whitespace-pre-line break-words">{syncWarning}</p>
               <button type="button" className="shrink-0 underline" onClick={() => setSyncWarning(null)}>닫기</button>
             </div>
           </div>
