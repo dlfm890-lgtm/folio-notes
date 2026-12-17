@@ -3822,7 +3822,9 @@ ipcMain.handle('vault:aiRefineDocument', async (_e, payload) => {
       .trim();
 
   const ext = path.extname(fullPath).toLowerCase();
+  const attachmentPath = path.relative(config.vaultPath, fullPath).split(path.sep).join('/');
   const displayName = fileName || path.basename(fullPath);
+  const label = displayName.replace(/\[/g, '［').replace(/\]/g, '］').replace(/[\r\n]/g, ' ');
   const cleanCurrent = stripAttachHeaders(currentContent);
   let refined = null;
   let method = 'ai-polish';
@@ -3857,9 +3859,9 @@ ipcMain.handle('vault:aiRefineDocument', async (_e, payload) => {
   }
 
   const cleanedRefined = stripAttachHeaders(refined);
-  const hasPdfBlock = ext === '.pdf' && new RegExp(`!\\[[^\\]]*\\]\\(${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`).test(cleanedRefined);
-  const pdfBlockPrefix = ext === '.pdf' && !hasPdfBlock ? `![📕 ${displayName}](${clean})\n\n` : '';
-  const header = `> [!NOTE] 📎 원본 문서 첨부: [${displayName}](${clean}) · ✨ AI 정밀 변환 완료\n\n`;
+  const hasPdfBlock = ext === '.pdf' && new RegExp(`!\\[[^\\]]*\\]\\(${attachmentPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`).test(cleanedRefined);
+  const pdfBlockPrefix = ext === '.pdf' && !hasPdfBlock ? `![📕 ${label}](${attachmentPath})\n\n` : '';
+  const header = `> [!NOTE] 📎 원본 문서 첨부: [${label}](${attachmentPath}) · ✨ AI 정밀 변환 완료\n\n`;
   return {
     ok: true,
     markdown: `${header}${pdfBlockPrefix}${cleanedRefined}`,
