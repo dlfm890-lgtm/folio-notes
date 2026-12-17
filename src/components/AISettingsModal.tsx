@@ -496,8 +496,11 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({
           <section className="space-y-3">
             <h3 className="font-semibold flex items-center gap-1.5">
               <Mic size={15} className="text-rose-500" />
-              음성 받아쓰기 설정
+              음성 받아쓰기 설정 <span className="dictation-beta">베타</span>
             </h3>
+            <p className="text-xs text-[var(--text-muted)]">
+              음성은 선택한 인식 서비스로 전송됩니다. 여러 사람이 동시에 말하면 내용이나 화자 구분이 부정확할 수 있습니다.
+            </p>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">

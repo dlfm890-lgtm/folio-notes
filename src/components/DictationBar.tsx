@@ -1,12 +1,33 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Mic, Square, X, Loader2, Sparkles, Settings } from 'lucide-react';
 import { AISettings, DictationLanguage } from '../types';
+import { RecordingBuffer, PART_SECONDS } from '../utils/recordingBuffer';
 import { storage } from '../utils/storage';
+
+function clockLabel(seconds: number) {
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(n => String(n).padStart(2, '0')).join(':');
+}
+
+async function timed<T>(work: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) throw new Error('인식 대기 취소');
+  let interrupt: () => void = () => {};
+  let timer: number | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => {
+      interrupt = () => reject(new Error('인식 대기 취소'));
+      signal?.addEventListener('abort', interrupt, { once: true });
+      timer = window.setTimeout(() => reject(new Error('인식 시간 초과')), ms);
+    })]);
+  } finally {
+    signal?.removeEventListener('abort', interrupt);
+    window.clearTimeout(timer);
+  }
+}
 
 export interface DictationCompletePayload {
   transcript: string;
-  audioPath?: string;
-  audioTitle?: string;
+  attachments: string[];
   summary?: string;
 }
 
@@ -18,6 +39,7 @@ interface DictationBarProps {
   onStreamStart: () => void;
   onStreamText: (fullText: string) => void;
   onStreamComplete: (payload: DictationCompletePayload) => void;
+  flushSaves: () => Promise<void>;
   onStreamCancel: () => void;
   onOpenSettings: () => void;
 }
@@ -99,9 +121,10 @@ export const DictationBar: React.FC<DictationBarProps> = ({
   onStreamText,
   onStreamComplete,
   onStreamCancel,
+  flushSaves,
   onOpenSettings,
 }) => {
-  const [status, setStatus] = useState<'idle' | 'recording' | 'finalizing' | 'refining' | 'summarizing' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'paused' | 'recording' | 'finalizing' | 'refining' | 'summarizing' | 'error'>('idle');
   const [isChunkBusy, setIsChunkBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [levels, setLevels] = useState<number[]>(Array(16).fill(4));
@@ -121,11 +144,36 @@ export const DictationBar: React.FC<DictationBarProps> = ({
   const speechRecRef = useRef<any>(null);
 
   const pcmQueueRef = useRef<Int16Array[]>([]);
-  const fullPcmRef = useRef<Int16Array[]>([]);
+  const bufferRef = useRef<RecordingBuffer | null>(null);
+  const files = useRef<string[]>([]);
+  const drafts = useRef<string[]>([]);
+  const finishing = useRef(false);
+  const speakerRef = useRef(false);
+  const [previewSpeakers, setPreviewSpeakers] = useState(false);
+  const [speakerText, setSpeakerText] = useState('');
+  const speakerWindow = useRef({ enabled: false, chunks: [] as Int16Array[], length: 0, speech: false });
+  const resetSpeakerWindow = (enabled: boolean) => {
+    speakerWindow.current = { enabled, chunks: [], length: 0, speech: false };
+    setPreviewSpeakers(enabled);
+    setSpeakerText('');
+  };
+  const audioOnly = useRef(false);
+  const [skipRecognition, setSkipRecognition] = useState(false);
+  const chunkPart = useRef(0);
+  const [speakers, setSpeakers] = useState(false);
+  const [progress, setProgress] = useState('');
+  const runId = useRef(0);
   const chunkHasSpeechRef = useRef(false);
   const lastSpeechAtRef = useRef(0);
   const chunkStartAtRef = useRef(0);
-  const inFlightRef = useRef(false);
+  const liveQueue = useRef({ pending: 0, issued: 0, next: 0, results: new Map<number, { part: number; text: string }>() });
+  const interruptAI = useRef(new AbortController());
+  const closingWindow = useRef(false);
+  const closeNow = useRef<() => void>(() => {});
+  const preview = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (preview.current) preview.current.scrollTop = preview.current.scrollHeight;
+  }, [liveTranscript]);
   const transcriptRef = useRef('');
   const cancelledRef = useRef(false);
   const languageRef = useRef(language);
@@ -163,6 +211,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
       } catch {
         // ignore
       }
+      processorRef.current.onaudioprocess = null;
       processorRef.current = null;
     }
     if (audioCtxRef.current) {
@@ -193,7 +242,10 @@ export const DictationBar: React.FC<DictationBarProps> = ({
       setLiveTranscript('');
       transcriptRef.current = '';
       pcmQueueRef.current = [];
-      fullPcmRef.current = [];
+      setProgress('');
+      speakerRef.current = false;
+      setSpeakers(false);
+      resetSpeakerWindow(false);
       setErrorMsg(null);
       return;
     }
@@ -228,17 +280,32 @@ export const DictationBar: React.FC<DictationBarProps> = ({
       return;
     }
 
+    const preventClose = (event: BeforeUnloadEvent) => {
+      if (bufferRef.current) {
+        event.preventDefault();
+        event.returnValue = false;
+        closingWindow.current = true;
+        closeNow.current();
+      }
+    };
+    window.addEventListener('beforeunload', preventClose);
     startRecording();
     return () => {
+      runId.current++;
+      interruptAI.current.abort();
+      window.removeEventListener('beforeunload', preventClose);
+      void bufferRef.current?.dispose().catch(console.error);
+      bufferRef.current = null;
       cancelledRef.current = true;
       stopResources();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const flushAudioChunk = async (force = false) => {
+  const flushAudioChunk = async () => {
     if (cancelledRef.current) return;
-    if (inFlightRef.current && !force) return;
+    const queue = liveQueue.current;
+    if (queue.pending >= 2 || finishing.current) return;
     if (pcmQueueRef.current.length === 0) return;
 
     const hadSpeech = chunkHasSpeechRef.current;
@@ -247,7 +314,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
     chunkHasSpeechRef.current = false;
     chunkStartAtRef.current = 0;
 
-    if (!hadSpeech && !force) return;
+    if (!hadSpeech) return;
 
     const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
     // Require at least ~0.35s of audio
@@ -260,42 +327,86 @@ export const DictationBar: React.FC<DictationBarProps> = ({
       offset += c.length;
     }
 
-    inFlightRef.current = true;
+    const run = runId.current;
+    const part = chunkPart.current;
+    const sequence = queue.issued++;
+    queue.pending++;
+    let piece = "";
     setIsChunkBusy(true);
     try {
       const base64Audio = encodeWavBase64(merged);
-      const res = await storage.transcribeAudio({
+      const res = await timed(storage.transcribeAudio({
         base64Audio,
         mimeType: 'audio/wav',
         language: languageRef.current,
         engine: settings.dictationEngine,
         cleanup: cleanupRef.current,
-        previousText: transcriptRef.current,
+        previousText: transcriptRef.current.slice(-160),
+        speakers: false,
         mode: 'live',
         contextTitle: pageTitle,
-      });
-
-      if (!cancelledRef.current && res.text) {
-        const piece = res.text.trim();
-        if (piece) {
-          const nextFull = transcriptRef.current
-            ? `${transcriptRef.current} ${piece}`
-            : piece;
-          transcriptRef.current = nextFull;
-          setLiveTranscript(nextFull);
-          onStreamText(nextFull);
-        }
-      }
-    } catch (err: any) {
-      if (!cancelledRef.current) {
-        setErrorMsg(err?.message || '받아쓰기 연결 중 오류가 발생했습니다.');
-        setStatus('error');
-        stopResources();
+      }), 7000, interruptAI.current.signal);
+      piece = res.text.trim();
+      if (piece && run === runId.current && !finishing.current) setErrorMsg(null);
+    } catch (err) {
+      if (run === runId.current && !cancelledRef.current && !finishing.current) {
+        const msg = err instanceof Error ? err.message : '';
+        const reason = /429|quota/i.test(msg) ? 'API 사용량 제한' :
+          /401|403|API_KEY_INVALID/i.test(msg) ? 'API 키 또는 권한 확인 필요' : '실시간 인식 지연';
+        setErrorMsg(reason + ' · 녹음은 계속됩니다. 완료 시 다시 인식합니다.');
       }
     } finally {
-      inFlightRef.current = false;
-      setIsChunkBusy(false);
+      queue.pending--;
+      if (run === runId.current && !cancelledRef.current && !finishing.current) {
+        queue.results.set(sequence, { part, text: piece });
+        while (queue.results.has(queue.next)) {
+          const item = queue.results.get(queue.next)!;
+          queue.results.delete(queue.next++);
+          if (!item.text) continue;
+          drafts.current[item.part] = ((drafts.current[item.part] || '') + ' ' + item.text).trim();
+          const sep = ' ';
+          transcriptRef.current = [transcriptRef.current, item.text].filter(Boolean).join(sep);
+          setLiveTranscript(transcriptRef.current);
+          onStreamText(transcriptRef.current);
+        }
+        setIsChunkBusy(queue.pending > 0);
+      }
     }
+  };
+
+  // A short recognition request cannot maintain voice identities across calls.
+  // Keep the optional longer speaker preview separate from the note's live draft.
+  const collectSpeakerPreview = (data: Int16Array, speech: boolean) => {
+    const batch = speakerWindow.current;
+    if (!batch.enabled || finishing.current) return;
+    batch.chunks.push(data);
+    batch.length += data.length;
+    batch.speech ||= speech;
+    if (batch.length < 15 * 16000) return;
+    const { chunks, length, speech: hasSpeech } = batch;
+    batch.chunks = [];
+    batch.length = 0;
+    batch.speech = false;
+    if (!hasSpeech) {
+      setSpeakerText('');
+      return;
+    }
+    const samples = new Int16Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      samples.set(chunk, offset);
+      offset += chunk.length;
+    }
+    const valid = () => batch === speakerWindow.current && !cancelledRef.current && !finishing.current;
+    void timed(storage.transcribeAudio({
+      base64Audio: encodeWavBase64(samples), mimeType: 'audio/wav',
+      language: languageRef.current, engine: 'gemini', mode: 'live', speakers: true,
+    }), 12000, interruptAI.current.signal).then(result => {
+      if (!valid()) return;
+      setSpeakerText(result.speakerCount ? result.text : '이 구간에서 화자를 구분하지 못했습니다.');
+    }).catch(() => {
+      if (valid()) setSpeakerText('미리보기를 불러오지 못했습니다. 완료 시 다시 분석합니다.');
+    });
   };
 
   const startRecording = async () => {
@@ -304,7 +415,15 @@ export const DictationBar: React.FC<DictationBarProps> = ({
     setLiveTranscript('');
     transcriptRef.current = '';
     pcmQueueRef.current = [];
-    fullPcmRef.current = [];
+    const run = ++runId.current;
+    audioOnly.current = false;
+    setSkipRecognition(false);
+    drafts.current = [];
+    files.current = [];
+    liveQueue.current = { pending: 0, issued: 0, next: 0, results: new Map() };
+    interruptAI.current = new AbortController();
+    closingWindow.current = false;
+    finishing.current = false;
     chunkHasSpeechRef.current = false;
     setElapsed(0);
     onStreamStart();
@@ -342,7 +461,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
         rec.onerror = (ev: any) => {
           setStatus('error');
           setErrorMsg(
-            `실시간 음성인식 오류 (${ev.error}). 설정(⚙️)에서 'Gemini 3.5 Transcribe' 엔진 사용을 권장합니다.`
+            `실시간 음성인식 오류 (${ev.error}). 설정(⚙️)에서 'Gemini' 엔진 사용을 권장합니다.`
           );
           stopResources();
         };
@@ -367,17 +486,40 @@ export const DictationBar: React.FC<DictationBarProps> = ({
           channelCount: 1,
         },
       });
+      if (run !== runId.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       streamRef.current = stream;
+      const buffer = await RecordingBuffer.open(() => {
+        if (run !== runId.current || finishing.current) return;
+        stopResources();
+        setErrorMsg('임시 저장 공간이 부족해 녹음을 멈췄습니다. 지금까지의 내용을 저장해 주세요.');
+        setStatus('paused');
+      });
+      if (run !== runId.current) {
+        await buffer.dispose();
+        return;
+      }
+      bufferRef.current = buffer;
+      stream.getAudioTracks()[0].onended = () => {
+        if (run !== runId.current || finishing.current) return;
+        stopResources();
+        setErrorMsg('마이크 연결이 끊겼습니다. 지금까지의 녹음을 저장해 주세요.');
+        setStatus('paused');
+      };
 
       const ctx = new AudioContext();
       audioCtxRef.current = ctx;
+      if (ctx.state === 'suspended') await ctx.resume();
+      if (run !== runId.current || finishing.current) return;
       const source = ctx.createMediaStreamSource(stream);
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 64;
       source.connect(analyser);
 
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const processor = ctx.createScriptProcessor(2048, 1, 1);
       processorRef.current = processor;
 
       processor.onaudioprocess = (e) => {
@@ -389,15 +531,23 @@ export const DictationBar: React.FC<DictationBarProps> = ({
         }
         const rms = Math.sqrt(sumSq / input.length);
         const now = Date.now();
-        if (rms > 0.012) {
+        if (rms > 0.006) {
           if (!chunkHasSpeechRef.current) {
             chunkStartAtRef.current = now;
+            chunkPart.current = buffer.part;
           }
           chunkHasSpeechRef.current = true;
           lastSpeechAtRef.current = now;
         }
         const down = downsampleTo16k(input, ctx.sampleRate);
-        fullPcmRef.current.push(down);
+        buffer.append(down);
+        collectSpeakerPreview(down, rms > 0.006);
+        // A slow network must never turn the live preview into an unbounded queue.
+        if (pcmQueueRef.current.length * down.length > 16000 * 30) {
+          pcmQueueRef.current = [];
+          chunkPart.current = buffer.part;
+          setErrorMsg('실시간 미리보기가 지연됐습니다. 전체 녹음은 완료 시 처리합니다.');
+        }
         // Only buffer audio once speech has started (or keep small 0.5s pre-roll)
         if (chunkHasSpeechRef.current || pcmQueueRef.current.length < 3) {
           pcmQueueRef.current.push(down);
@@ -416,7 +566,11 @@ export const DictationBar: React.FC<DictationBarProps> = ({
 
       // Live waveform animation
       const freqData = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
+      let lastFrame = -Infinity;
+      const tick = (now = performance.now()) => {
+        animFrameRef.current = requestAnimationFrame(tick);
+        if (now - lastFrame < 80) return;
+        lastFrame = now;
         analyser.getByteFrequencyData(freqData);
         const bars: number[] = [];
         for (let i = 0; i < 16; i++) {
@@ -424,23 +578,26 @@ export const DictationBar: React.FC<DictationBarProps> = ({
           bars.push(Math.max(4, Math.min(26, Math.round((val / 255) * 26))));
         }
         setLevels(bars);
-        animFrameRef.current = requestAnimationFrame(tick);
       };
       tick();
 
       setStatus('recording');
       timerRef.current = setInterval(() => setElapsed((s) => s + 1), 1000);
-      // VAD-aware chunking: flush 0.75s after speech pauses, or at 4.5s max continuous speech
+      // Prefer brief pauses and bound latency during continuous speech.
       flushIntervalRef.current = setInterval(() => {
-        if (!chunkHasSpeechRef.current || inFlightRef.current) return;
+        if (!chunkHasSpeechRef.current || liveQueue.current.pending >= 2) return;
         const now = Date.now();
         const silenceMs = now - lastSpeechAtRef.current;
         const speechDurMs = now - chunkStartAtRef.current;
-        if (silenceMs >= 750 || speechDurMs >= 4500) {
-          flushAudioChunk(false);
+        if (silenceMs >= 350 || speechDurMs >= 1600) {
+          void flushAudioChunk();
         }
-      }, 150);
+      }, 100);
     } catch (err: any) {
+      if (run !== runId.current) return;
+      stopResources();
+      void bufferRef.current?.dispose().catch(console.error);
+      bufferRef.current = null;
       setStatus('error');
       setErrorMsg(
         err?.name === 'NotAllowedError'
@@ -451,127 +608,129 @@ export const DictationBar: React.FC<DictationBarProps> = ({
   };
 
   const handleFinish = async () => {
-    if (flushIntervalRef.current) {
-      clearInterval(flushIntervalRef.current);
-      flushIntervalRef.current = null;
-    }
-
-    setStatus('finalizing');
-
-    if (settings.dictationEngine !== 'browser' || storage.isElectron()) {
-      // Wait briefly if an earlier chunk is still returning
-      let waitCount = 0;
-      while (inFlightRef.current && waitCount < 35) {
-        await new Promise((r) => setTimeout(r, 120));
-        waitCount++;
-      }
-      await flushAudioChunk(true);
-    }
-
+    if (finishing.current) return;
+    finishing.current = true;
     stopResources();
-
-    // Build full uninterrupted WAV once (used for both audio attachment & 2-Pass final refinement)
-    let fullWavBase64: string | null = null;
-    if (fullPcmRef.current.length > 0) {
-      const totalLen = fullPcmRef.current.reduce((acc, c) => acc + c.length, 0);
-      if (totalLen > 4000) {
-        const merged = new Int16Array(totalLen);
-        let off = 0;
-        for (const c of fullPcmRef.current) {
-          merged.set(c, off);
-          off += c.length;
+    setStatus('finalizing');
+    const buffer = bufferRef.current;
+    try {
+      // The full recording already includes the pending live chunk.
+      setIsChunkBusy(false);
+      setErrorMsg(null);
+      if (cancelledRef.current) return;
+      const parts = buffer?.parts || 0;
+      const sections: string[] = [];
+      const attachments: string[] = [];
+      const warnings: string[] = [];
+      const time = new Date().toTimeString().slice(0, 5);
+      for (let index = 0; buffer && index < parts; index++) {
+        setProgress(`${index + 1}/${parts}`);
+        const pcm = await buffer.read(index);
+        const audio = encodeWavBase64(pcm);
+        const offset = clockLabel(index * PART_SECONDS);
+        if (attachAudio) {
+          setStatus('finalizing');
+          if (!files.current[index]) {
+            const saved = await storage.saveAudioBase64(audio, 'wav', time + '-' + (index + 1));
+            files.current[index] = saved.relativePath;
+          }
+          attachments.push(`![음성 녹음 ${time}${parts > 1 ? ' · ' + offset : ''}](${files.current[index]})`);
         }
-        fullWavBase64 = encodeWavBase64(merged);
-      }
-    }
-
-    // 1. Save full audio recording to _assets/ if enabled
-    let audioPath: string | undefined;
-    let audioTitle: string | undefined;
-    if (attachAudio && fullWavBase64) {
-      try {
-        const timeLabel = new Date().toTimeString().slice(0, 5);
-        audioTitle = `음성 녹음 ${timeLabel}`;
-        const saved = await storage.saveAudioBase64(fullWavBase64, 'wav', timeLabel.replace(':', ''));
-        audioPath = saved.relativePath;
-      } catch (err) {
-        console.error('Failed to save audio file:', err);
-      }
-    }
-
-    // 2. 2-Pass Final Refinement: transcribe the entire uninterrupted audio once for maximum accuracy
-    let finalTranscript = transcriptRef.current.trim();
-    if (
-      fullWavBase64 &&
-      fullWavBase64.length < 18 * 1024 * 1024 && // safety cap (~7 min WAV)
-      (settings.dictationEngine !== 'browser' || storage.isElectron())
-    ) {
-      setStatus('refining');
-      try {
-        const refined = await storage.transcribeAudio({
-          base64Audio: fullWavBase64,
-          mimeType: 'audio/wav',
-          language: languageRef.current,
-          engine: settings.dictationEngine,
-          cleanup: cleanupRef.current,
-          mode: 'final',
-          contextTitle: pageTitle,
-        });
-        if (refined.text && refined.text.trim()) {
-          finalTranscript = refined.text.trim();
-          transcriptRef.current = finalTranscript;
-          setLiveTranscript(finalTranscript);
-          onStreamText(finalTranscript);
+        if (cancelledRef.current) return;
+        setStatus('refining');
+        const request = (speakers: boolean) => timed(storage.transcribeAudio({
+          base64Audio: audio, mimeType: 'audio/wav', language: languageRef.current,
+          engine: settings.dictationEngine, cleanup: cleanupRef.current,
+          mode: 'final', contextTitle: pageTitle, speakers,
+        }), 120000, interruptAI.current.signal);
+        let text = '';
+        if (!audioOnly.current && speakerRef.current && pcm.length >= 5600) {
+          try {
+            const result = await request(true);
+            text = result.text.trim();
+            if (!text) throw new Error();
+            if (result.speakerCount === 0) warnings.push(offset + ' 화자 정보 없음 · 원문 유지');
+            if (result.speakerCount === 1) warnings.push(offset + ' 한 명의 목소리만 감지됨');
+          } catch {
+            if (!audioOnly.current) warnings.push(offset + ' 화자 구분 실패');
+          }
         }
-      } catch (err) {
-        console.error('2-Pass final refinement failed, keeping live draft:', err);
+        if (!audioOnly.current && !text && pcm.length >= 5600) {
+          try { text = (await request(false)).text.trim(); }
+          catch { /* Keep the corresponding live draft below. */ }
+        }
+        const draft = drafts.current[index] || '';
+        if (!text && draft) {
+          text = draft;
+          warnings.push(offset + ' 실시간 초안 사용');
+        }
+        if (!text && pcm.length >= 5600) {
+          if (!attachAudio && !audioOnly.current) throw new Error(offset + ' 구간의 인식 결과가 없습니다. 녹음 첨부를 켜거나 다시 시도해 주세요.');
+          text = audioOnly.current ? (attachAudio ? '[녹음만 저장]' : '') : '[무음 또는 인식 결과 없음 · 녹음 확인 필요]';
+        }
+        if (text) sections.push(parts > 1 ? `**${offset}**\n\n${text}` : text);
       }
-    }
-
-    // 3. Auto-summarize transcript via AI if enabled
-    let summary: string | undefined;
-    if (autoSummarize && finalTranscript.length >= 15) {
-      setStatus('summarizing');
-      try {
-        const hasGemini = Boolean(
-          settings.geminiApiKey?.trim() || settings.detected?.hasEnvGeminiKey
-        );
-        const provider = hasGemini ? 'gemini' : 'codex';
-        const res = await storage.runAI({
-          provider,
-          prompt:
-            '아래 음성 받아쓰기 내용을 핵심 요약(2~4줄 불릿)과 할 일(있다면)만 간결한 한국어 마크다운으로 정리해 줘. 인사말이나 부연 설명은 생략해 줘.',
-          context: finalTranscript,
-        });
-        summary = res.text?.trim();
-      } catch (err) {
-        console.error('Auto-summarize failed:', err);
+      if (cancelledRef.current) return;
+      let finalTranscript = sections.join('\n\n') || transcriptRef.current.trim();
+      if (speakerRef.current && parts > 1) warnings.unshift('화자 번호는 각 녹음 구간에서 따로 부여됩니다.');
+      if (warnings.length) finalTranscript += '\n\n> ' + warnings.join(' · ');
+      setLiveTranscript(finalTranscript);
+      let summary: string | undefined;
+      if (!audioOnly.current && autoSummarize && finalTranscript.length >= 15) {
+        setStatus('summarizing');
+        try {
+          const provider = settings.geminiApiKey?.trim() || settings.detected?.hasEnvGeminiKey ? 'gemini' : 'codex';
+          const result = await timed(storage.runAI({
+            provider, prompt: '다음 받아쓰기의 주요 논점과 할 일을 한국어로 요약하세요. 구간별 화자 번호가 같아도 같은 사람으로 가정하지 마세요.',
+            context: finalTranscript,
+          }), 90000, interruptAI.current.signal);
+          summary = result.text?.trim();
+        } catch { if (!audioOnly.current) finalTranscript += '\n\n> AI 요약 실패 · 받아쓰기 원문을 유지했습니다.'; }
       }
+      if (cancelledRef.current) return;
+      onStreamComplete({ transcript: finalTranscript, attachments, summary });
+      await flushSaves();
+      bufferRef.current = null;
+      if (buffer) void buffer.dispose().catch(console.error);
+      onClose();
+      if (closingWindow.current) window.setTimeout(() => window.close(), 0);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : '녹음 처리에 실패했습니다.');
+      closingWindow.current = false;
+      setStatus('paused');
+    } finally {
+      finishing.current = false;
     }
-
-    onStreamComplete({
-      transcript: finalTranscript,
-      audioPath,
-      audioTitle,
-      summary,
-    });
-    onClose();
   };
 
   const handleCancel = () => {
+    if (finishing.current) return;
+    if (bufferRef.current && !window.confirm('지금까지의 녹음과 받아쓰기를 취소할까요?')) return;
     cancelledRef.current = true;
     stopResources();
     onStreamCancel();
     onClose();
   };
 
+  closeNow.current = () => {
+    if (!bufferRef.current) {
+      handleCancel();
+      return;
+    }
+    if (!attachAudio && !window.confirm('음성 첨부가 꺼져 있어 인식되지 않은 구간은 저장되지 않습니다. 현재 초안만 저장하고 닫을까요?')) {
+      closingWindow.current = false;
+      return;
+    }
+    audioOnly.current = true;
+    setSkipRecognition(true);
+    interruptAI.current.abort();
+    if (!finishing.current) void handleFinish();
+  };
+
   if (!open) return null;
 
-  const mins = String(Math.floor(elapsed / 60)).padStart(2, '0');
-  const secs = String(elapsed % 60).padStart(2, '0');
-
   const engineLabel =
-    settings.dictationEngine === 'gemini'
+    (settings.dictationEngine === 'gemini' || (settings.dictationEngine === 'browser' && storage.isElectron()))
       ? 'Gemini 실시간 받아쓰기'
       : settings.dictationEngine === 'openai'
       ? 'OpenAI Whisper'
@@ -579,7 +738,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
 
   return (
     <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-full max-w-[620px] px-4">
-      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl p-3.5 space-y-2.5">
+      <div className="max-h-[85vh] overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-3">
           {/* Left: Status Indicator & Waveform */}
           <div className="flex items-center gap-3 min-w-0">
@@ -610,16 +769,18 @@ export const DictationBar: React.FC<DictationBarProps> = ({
                     ? '전체 오디오 정밀 재인식 중...'
                     : status === 'summarizing'
                     ? 'AI 핵심 요약 생성 중...'
+                    : status === 'paused' ? '녹음 보관 중'
                     : status === 'error'
                     ? '받아쓰기 오류'
                     : '준비 중'}
                 </span>
                 <span className="font-mono text-[12px] text-[var(--text-muted)]">
-                  {mins}:{secs}
+                  {clockLabel(elapsed)} {progress}
                 </span>
                 <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
                   {engineLabel}
                 </span>
+                <span className="dictation-beta">베타</span>
                 {isChunkBusy && status === 'recording' && (
                   <span className="text-[11px] text-blue-500 flex items-center gap-1">
                     <Loader2 size={11} className="animate-spin" />
@@ -644,14 +805,14 @@ export const DictationBar: React.FC<DictationBarProps> = ({
 
           {/* Right: Controls */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {status === 'recording' && (
+            {(status === 'recording' || status === 'paused') && (
               <button
                 type="button"
                 onClick={handleFinish}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-[12.5px] font-medium shadow-sm"
               >
                 <Square size={12} className="fill-white" />
-                완료
+                {status === 'paused' ? '저장 재시도' : '완료'}
               </button>
             )}
             {status === 'error' && (
@@ -675,9 +836,9 @@ export const DictationBar: React.FC<DictationBarProps> = ({
             )}
             <button
               type="button"
-              onClick={handleCancel}
+              onClick={() => closeNow.current()}
               className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
-              title="취소"
+              title="AI 대기 없이 저장하고 닫기"
             >
               <X size={15} />
             </button>
@@ -686,15 +847,27 @@ export const DictationBar: React.FC<DictationBarProps> = ({
 
         {/* Live streaming transcript preview */}
         {status !== 'error' && (
-          <div className="px-3 py-2 rounded-lg bg-[var(--bg-sidebar)] text-[13px] text-[var(--text-primary)] max-h-24 overflow-y-auto min-h-[36px]">
+          <div ref={preview} className="px-3 py-2 rounded-lg bg-[var(--bg-sidebar)] text-[13px] text-[var(--text-primary)] max-h-24 overflow-y-auto min-h-[36px]">
             {liveTranscript ? (
-              <span>{liveTranscript}</span>
+              <span className="whitespace-pre-wrap">{liveTranscript.slice(-600)}</span>
             ) : (
               <span className="text-[var(--text-muted)]">
                 말씀하시면 약 2초 간격으로 페이지에 실시간으로 텍스트가 입력됩니다...
               </span>
             )}
           </div>
+        )}
+
+        {(status === 'recording' || status === 'paused') && (
+          <button type="button" className="text-xs text-[var(--text-muted)] hover:underline" onClick={handleCancel}>
+            녹음 취소
+          </button>
+        )}
+        {finishing.current && (
+          <button type="button" className="text-xs text-blue-500 hover:underline"
+            disabled={skipRecognition} onClick={() => closeNow.current()}>
+            {skipRecognition ? '저장 중…' : 'AI 대기 없이 저장하고 닫기'}
+          </button>
         )}
 
         {/* Error message */}
@@ -705,11 +878,43 @@ export const DictationBar: React.FC<DictationBarProps> = ({
         )}
 
         {/* Options bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)]">
+        {speakers && (
+          <div className="space-y-1 text-xs text-[var(--text-muted)]">
+            <p>완료 시 5분씩 화자를 구분합니다. 번호는 구간마다 달라질 수 있습니다.</p>
+            {status === 'recording' && (
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <input type="checkbox" checked={previewSpeakers}
+                  onChange={e => resetSpeakerWindow(e.target.checked)} />
+                15초마다 화자 미리보기 (Gemini 추가 사용량 발생)
+              </label>
+            )}
+            {previewSpeakers && status === 'recording' && (
+              <div className="max-h-24 overflow-y-auto rounded-md bg-[var(--bg-sidebar)] p-2 whitespace-pre-wrap">
+                {speakerText || '대화가 모이면 이곳에 구간별 임시 화자 번호가 표시됩니다.'}
+              </div>
+            )}
+          </div>
+        )}
+        {attachAudio && <p className="text-xs text-[var(--text-muted)]">녹음은 5분씩 나눠 첨부합니다. 시간당 약 115MB를 사용합니다.</p>}
+        <fieldset disabled={finishing.current} className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)]">
           <div className="flex flex-wrap items-center gap-3">
+            {settings.dictationEngine !== 'openai' && storage.isElectron() && (
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <input type="checkbox" checked={speakers} onChange={e => {
+                  speakerRef.current = e.target.checked;
+                  setSpeakers(e.target.checked);
+                  resetSpeakerWindow(false);
+                }} />
+                화자 구분 (실험)
+              </label>
+            )}
             <select
               value={language}
-              onChange={(e) => setLanguage(e.target.value as DictationLanguage)}
+              onChange={(e) => {
+                languageRef.current = e.target.value as DictationLanguage;
+                setLanguage(languageRef.current);
+                resetSpeakerWindow(previewSpeakers);
+              }}
               className="bg-transparent outline-none cursor-pointer hover:text-[var(--text-primary)]"
             >
               <option value="ko-KR" className="bg-[var(--bg-elevated)]">
@@ -744,7 +949,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
               <span>완료 시 AI 요약</span>
             </label>
 
-            {settings.dictationEngine === 'gemini' && (
+            {settings.dictationEngine === 'gemini' && !speakers && (
               <label className="inline-flex items-center gap-1 cursor-pointer hover:text-[var(--text-primary)]">
                 <input
                   type="checkbox"
@@ -764,7 +969,7 @@ export const DictationBar: React.FC<DictationBarProps> = ({
           >
             엔진 변경
           </button>
-        </div>
+        </fieldset>
       </div>
     </div>
   );

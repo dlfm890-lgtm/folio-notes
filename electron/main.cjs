@@ -1543,6 +1543,8 @@ async function runClaudeAPI({ prompt, context, pageTitle, model, aiCfg = config.
   return { text, modelUsed: targetModel, provider: 'claude' };
 }
 
+const { transcriptionConfig, formatSpeakers } = require('./transcription.cjs');
+
 async function transcribeWithGemini({
   base64Audio,
   mimeType,
@@ -1550,6 +1552,7 @@ async function transcribeWithGemini({
   cleanup,
   previousText,
   mode = 'live',
+  speakers,
   contextTitle,
 }) {
   const ai = await getGoogleGenAIClient('v1beta');
@@ -1582,12 +1585,32 @@ async function transcribeWithGemini({
 
   const cleanMime = (mimeType || 'audio/wav').split(';')[0].trim();
 
-  // Prioritize dedicated speech model (gemini-3.5-transcribe), with fast multimodal fallbacks
-  const modelsToTry = [
-    'gemini-3.5-transcribe',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-  ];
+  const live = mode === 'live';
+  const options = { timeout_ms: live ? (speakers ? 11000 : 5500) : 55000, retry_codes: [] };
+  // Dedicated transcription accepts audio without a prose prompt. Keep the
+  // cleanup prompt for the multimodal final pass only.
+  if (live || speakers || !cleanup) {
+    try {
+      const response = await ai.interactions.create({
+        model: 'gemini-transcribe-1',
+        input: [{ type: 'audio', data: base64Audio, mime_type: cleanMime }],
+        generation_config: {
+          transcription_config: transcriptionConfig(language, speakers),
+        },
+      }, options);
+      if (speakers) {
+        const result = formatSpeakers(response);
+        if (!result.text) throw new Error('화자 구분 결과가 비어 있습니다.');
+        return { ...result, engine: 'gemini-transcribe-1' };
+      }
+      return { text: (response.output_text || '').trim(), engine: 'gemini-transcribe-1' };
+    } catch (error) {
+      const status = Number(error?.statusCode || error?.status || error?.code);
+      if (speakers || ![400, 404].includes(status)) throw error;
+    }
+  }
+
+  const modelsToTry = live ? ['gemini-3.1-flash-lite'] : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
   let lastErr = null;
   for (const m of modelsToTry) {
     try {
@@ -1597,14 +1620,10 @@ async function transcribeWithGemini({
           { type: 'text', text: prompt },
           { type: 'audio', data: base64Audio, mime_type: cleanMime },
         ],
-      });
+      }, options);
       const text = (response.output_text || '').trim();
       const isSilent = !text || text === 'SILENT' || text === '(무음)' || text === '[무음]';
       if (isSilent) {
-        // In final pass on full audio, try fallback model once before concluding silence
-        if (mode === 'final' && m === 'gemini-3.5-transcribe') {
-          continue;
-        }
         return { text: '', engine: m };
       }
       return { text, engine: m };
@@ -1615,7 +1634,7 @@ async function transcribeWithGemini({
   throw new Error(`Gemini 받아쓰기 실패: ${lastErr?.message || '알 수 없는 오류'}`);
 }
 
-async function transcribeWithOpenAI({ base64Audio, mimeType, language }) {
+async function transcribeWithOpenAI({ base64Audio, mimeType, language, mode }) {
   const apiKey = (config.ai?.openaiApiKey || '').trim() || process.env.OPENAI_API_KEY;
   if (!apiKey) {
     throw new Error('OpenAI API 키가 설정되지 않았습니다. AI 설정(⚙️)에서 API 키를 입력하거나 받아쓰기 엔진을 변경해 주세요.');
@@ -1644,6 +1663,7 @@ async function transcribeWithOpenAI({ base64Audio, mimeType, language }) {
       Authorization: `Bearer ${apiKey}`,
     },
     body: form,
+    signal: AbortSignal.timeout(mode === 'live' ? 6000 : 90000),
   });
 
   if (!res.ok) {
@@ -2142,7 +2162,7 @@ ipcMain.handle('vault:saveImageBuffer', (_e, { base64, ext, originalName }) => {
   };
 });
 
-ipcMain.handle('vault:saveAudioBuffer', (_e, { base64, ext, label }) => {
+ipcMain.handle('vault:saveAudioBuffer', async (_e, { base64, ext, label }) => {
   ensureVaultStructure(config.vaultPath);
   const safeExt = (ext || 'wav').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'wav';
   const base = sanitizeFilename(label || 'voice').slice(0, 32);
@@ -2150,7 +2170,7 @@ ipcMain.handle('vault:saveAudioBuffer', (_e, { base64, ext, label }) => {
   const relPath = `_assets/${fileName}`;
   const fullPath = path.join(config.vaultPath, '_assets', fileName);
   const buffer = Buffer.from(base64, 'base64');
-  fs.writeFileSync(fullPath, buffer);
+  await fs.promises.writeFile(fullPath, buffer, { flag: 'wx' });
   return {
     relativePath: relPath,
     url: `folio-asset://local/${encodeURIComponent(relPath).replace(/%2F/g, '/')}`,
@@ -2323,7 +2343,7 @@ ipcMain.handle('ai:transcribe', async (_e, payload) => {
     payload || {};
   const chosenEngine = engine || config.ai?.dictationEngine || 'gemini';
   if (chosenEngine === 'openai') {
-    return transcribeWithOpenAI({ base64Audio, mimeType, language });
+    return transcribeWithOpenAI({ base64Audio, mimeType, language, mode });
   }
   return transcribeWithGemini({
     base64Audio,
@@ -2331,6 +2351,7 @@ ipcMain.handle('ai:transcribe', async (_e, payload) => {
     language,
     previousText,
     mode,
+    speakers: payload?.speakers === true,
     contextTitle,
     cleanup: typeof cleanup === 'boolean' ? cleanup : config.ai?.dictationCleanup ?? true,
   });

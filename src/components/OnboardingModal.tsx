@@ -308,7 +308,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         { num: '1', text: '상단 [마인드맵] 버튼을 누르면 AI가 노트 전체를 읽어 3~6개 핵심 가지로 깔끔하게 시각화해 줍니다.' },
         {
           num: '2',
-          text: '상단 [받아쓰기] 버튼을 누르고 말하면 실시간으로 적히며, 끝나면 원본 녹음 파일과 AI 요약이 자동 첨부돼요.',
+          text: '상단 [받아쓰기 베타]를 누르면 실시간 초안이 표시돼요. 음성 첨부와 AI 요약은 선택할 수 있어요.',
           shortcut: 'Mac ⌘⇧D · Win Ctrl+Shift+D',
         },
         { num: '3', text: '발표·설교할 때는 상단 [낭독] 버튼을 눌러 큰 글씨 전용 화면과 예상 낭독 시간을 활용해 보세요.' },

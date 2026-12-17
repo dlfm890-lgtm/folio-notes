@@ -362,7 +362,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   },
   {
     type: 'dictation',
-    label: '음성 받아쓰기',
+    label: '음성 받아쓰기 (베타)',
     description: '마이크로 말한 내용을 마크다운으로 바로 입력',
     keywords: ['voice', 'mic', 'dictation', 'stt', '음성', '받아쓰기', '마이크', '녹음'],
     badge: '🎙',

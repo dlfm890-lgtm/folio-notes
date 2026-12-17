@@ -209,13 +209,13 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         tab: 'dictation',
         emoji: '🎙️',
         title: '실시간 음성 받아쓰기 & 자동 요약',
-        badge: '2-Pass 보정',
-        summary: '말하면 실시간으로 적히고, 녹음이 끝나면 원본 음성 파일과 AI 핵심 요약이 함께 저장됩니다.',
+        badge: '베타',
+        summary: '실시간 초안을 표시하고 완료 시 5분 단위로 다시 인식합니다. 음성 첨부와 AI 요약은 선택 사항입니다.',
         steps: [
-          `상단 [받아쓰기] 버튼을 눌러 녹음 시작 (단축키 ${mod}+Shift+D)`,
-          '말하는 내용이 커서 위치에 실시간 입력되며, 종료 시 오디오 플레이어 + AI 요약 자동 첨부',
+          `상단 [받아쓰기 베타] 버튼을 눌러 녹음 시작 (단축키 ${mod}+Shift+D)`,
+          '[완료]를 누르면 다시 인식합니다. ×를 누르면 AI 응답을 기다리지 않고 현재 초안과 선택한 음성 첨부를 저장합니다.',
         ],
-        tip: `설정(${mod}+,)에서 음성 엔진을 Gemini 또는 OpenAI Whisper로 선택하면 한국어 정확도가 크게 높아집니다.`,
+        tip: `Gemini 화자 구분은 구간마다 번호가 달라질 수 있습니다. 15초 미리보기는 API 사용량이 추가됩니다.`,
       },
 
       // CLOUD
@@ -257,7 +257,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
       { mac: '⌘ [  /  ⌘ ]', win: 'Ctrl + [  /  ]', desc: '이전 페이지 / 다음 페이지 이동' },
       { mac: '⌘ F', win: 'Ctrl + F', desc: '현재 문서 내 단어 찾기 & 일괄 바꾸기' },
       { mac: '⌘ J', win: 'Ctrl + J', desc: 'AI 어시스턴트 패널 열기/닫기' },
-      { mac: '⌘ ⇧ D', win: 'Ctrl + Shift + D', desc: '실시간 음성 받아쓰기 시작/중지' },
+      { mac: '⌘ ⇧ D', win: 'Ctrl + Shift + D', desc: '실시간 음성 받아쓰기 시작 (베타)' },
       { mac: '⌘ ⇧ A', win: 'Ctrl + Shift + A', desc: '외부 AI 에이전트(MCP) · 캘린더 연동' },
       { mac: '⌘ ,', win: 'Ctrl + ,', desc: 'AI API 키 및 받아쓰기 설정 열기' },
       { mac: '⌘ P', win: 'Ctrl + P', desc: '현재 노트 PDF 문서로 내보내기' },

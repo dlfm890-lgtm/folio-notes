@@ -130,7 +130,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [page?.content]);
   return (
     <header
-      className="folio-topbar app-drag relative z-30 flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 backdrop-blur-sm select-none"
+      className="folio-topbar app-no-drag relative z-30 flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 backdrop-blur-sm select-none"
     >
       {/* Left: Sidebar toggle + Breadcrumbs */}
       <div
@@ -208,6 +208,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
+      <div aria-hidden="true" className="app-drag h-8 flex-1" />
       {/* Right: Save indicator + Actions */}
       {page && (
         <div className="folio-actions app-no-drag ml-auto flex shrink-0 flex-wrap max-w-full items-center gap-1">
@@ -227,15 +228,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onToggleDictation}
+            aria-label="음성 받아쓰기 (베타)"
             className={`flex items-center gap-1 px-2 py-1 rounded-md text-[12px] transition-colors ${
               dictationOpen
                 ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 font-medium'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
-            data-tip={`실시간 음성 받아쓰기 · AI 요약 (${fmtShortcut('Cmd+Shift+D')})`}
+            data-tip={`실시간 음성 받아쓰기 (베타) · AI 요약 (${fmtShortcut('Cmd+Shift+D')})`}
           >
             <Mic size={14} />
-            <span className="hidden md:inline">받아쓰기</span>
+            <span className="hidden md:inline">받아쓰기 <span className="dictation-beta">베타</span></span>
           </button>
 
           <button
@@ -288,14 +290,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onToggleFocusMode}
-            className={`p-1.5 rounded-md transition-colors ${
+            aria-label="집중 모드 시작"
+            className={`app-no-drag grid min-h-8 min-w-8 place-items-center p-1.5 rounded-md transition-colors ${
               focusMode
                 ? 'bg-violet-500/15 text-violet-600 dark:text-violet-400'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
             data-tip={`집중 모드: 사이드바·상단바 숨기기 (${fmtShortcut('Cmd+Shift+F')})`}
           >
-            <Maximize2 size={14} />
+            <Maximize2 size={16} className="pointer-events-none" />
           </button>
 
           <button

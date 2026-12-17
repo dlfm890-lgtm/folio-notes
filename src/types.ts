@@ -200,10 +200,12 @@ export interface TranscribePayload {
   cleanup?: boolean;
   previousText?: string;
   mode?: 'live' | 'final';
+  speakers?: boolean;
   contextTitle?: string;
 }
 
 export interface TranscribeResult {
+  speakerCount?: number;
   text: string;
   engine: string;
 }

@@ -130,7 +130,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'act_dictation',
         kind: 'action',
-        title: '음성 받아쓰기 시작',
+        title: '음성 받아쓰기 시작 (베타)',
         subtitle: `마이크로 말한 내용을 현재 페이지에 삽입 (${fmtShortcut('Cmd+Shift+D')})`,
         icon: <Mic size={15} className="text-rose-500" />,
         run: () => {

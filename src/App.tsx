@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FilePlus2, Database, ArrowUpCircle, ExternalLink, X, Plus, Minimize2, ArrowLeftRight, Search, ChevronDown } from 'lucide-react';
 import { AISettings, CloudHydrationStatus, CloudStatus, ItemProps, PageDoc, ThemeMode, UpdateCheckResult, VaultInfo } from './types';
@@ -150,6 +151,7 @@ export const App: React.FC = () => {
     baseContent: string;
     targetBlockIndex: number | null;
     blockBaseText: string;
+    lastContent: string;
   } | null>(null);
 
   const showToast = useCallback((message: string, durationMs = 2600) => {
@@ -1182,7 +1184,7 @@ export const App: React.FC = () => {
         setAiOpen((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
         e.preventDefault();
-        setDictationOpen((v) => !v);
+        setDictationOpen(true);
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 't') {
         e.preventDefault();
         handleOpenDailyNote();
@@ -1370,6 +1372,10 @@ export const App: React.FC = () => {
 
   const handleDictationStart = useCallback(() => {
     if (!activePage) return;
+    setHomeOpen(false);
+    setMindMapOpen(false);
+    setShowRawMarkdown(false);
+    setOpenTabIds(prev => prev.includes(activePage.id) ? prev : [...prev, activePage.id]);
     const blocks = markdownToBlocks(activePage.content);
     const idx = focusedBlockIdxRef.current;
     const targetBlock = idx !== null && idx >= 0 && idx < blocks.length ? blocks[idx] : null;
@@ -1377,6 +1383,7 @@ export const App: React.FC = () => {
     dictationBaseRef.current = {
       pageId: activePage.id,
       baseContent: activePage.content.trimEnd(),
+      lastContent: activePage.content,
       targetBlockIndex:
         targetBlock && !['image', 'divider', 'table', 'bookmark'].includes(targetBlock.type)
           ? idx
@@ -1384,6 +1391,25 @@ export const App: React.FC = () => {
       blockBaseText: targetBlock ? targetBlock.content : '',
     };
   }, [activePage]);
+
+  // Apply the next draft only over our own last draft. Keep edits made during a long recording.
+  const writeDictation = useCallback((content: string, finalAppend?: string) => {
+    const snap = dictationBaseRef.current;
+    if (!snap) return;
+    const expected = snap.lastContent;
+    snap.lastContent = content;
+    setPages(prev => prev.map(page => {
+      if (page.id !== snap.pageId) return page;
+      let next = content;
+      if (page.content !== expected) {
+        if (!finalAppend) return page;
+        next = page.content.trimEnd() + '\n\n' + finalAppend + '\n';
+      }
+      const updated = { ...page, content: next, updatedAt: new Date().toISOString() };
+      scheduleSave(updated);
+      return updated;
+    }));
+  }, [scheduleSave]);
 
   const handleDictationStreamText = useCallback(
     (fullText: string) => {
@@ -1399,27 +1425,23 @@ export const App: React.FC = () => {
             ...blocks[idx],
             content: `${prefix}${sep}${fullText.trim()}`,
           };
-          updatePageById(snap.pageId, { content: blocksToMarkdown(blocks) });
+          writeDictation(blocksToMarkdown(blocks));
           return;
         }
       }
       const sep = snap.baseContent.length > 0 ? '\n\n' : '';
-      updatePageById(snap.pageId, {
-        content: `${snap.baseContent}${sep}${fullText.trim()}\n`,
-      });
+      writeDictation(`${snap.baseContent}${sep}${fullText.trim()}\n`);
     },
-    [updatePageById]
+    [writeDictation]
   );
 
   const handleDictationComplete = useCallback(
-    ({ transcript, audioPath, audioTitle, summary }: DictationCompletePayload) => {
+    ({ transcript, attachments, summary }: DictationCompletePayload) => {
       const snap = dictationBaseRef.current;
       if (!snap) return;
 
-      const parts: string[] = [];
-      if (audioPath) {
-        parts.push(`![${audioTitle || '음성 녹음'}](${audioPath})`);
-      }
+      const audioPath = attachments.length > 0;
+      const parts = [...attachments];
       if (summary) {
         const quotedLines = summary
           .split('\n')
@@ -1448,16 +1470,14 @@ export const App: React.FC = () => {
             ...blocks[idx],
             content: `${prefix}${sep}${transcript}`,
           };
-          updatePageById(snap.pageId, { content: blocksToMarkdown(blocks) });
+          writeDictation(blocksToMarkdown(blocks), transcript);
           showToast('받아쓰기가 저장되었습니다.');
           return;
         }
       }
 
       const sep = snap.baseContent.length > 0 ? '\n\n' : '';
-      updatePageById(snap.pageId, {
-        content: `${snap.baseContent}${sep}${insertedMarkdown}\n`,
-      });
+      writeDictation(`${snap.baseContent}${sep}${insertedMarkdown}\n`, insertedMarkdown);
       showToast(
         audioPath && summary
           ? '음성 파일 · AI 요약 · 받아쓰기가 노트에 저장되었습니다.'
@@ -1466,17 +1486,15 @@ export const App: React.FC = () => {
           : '받아쓰기가 노트에 저장되었습니다.'
       );
     },
-    [updatePageById, showToast]
+    [writeDictation, showToast]
   );
 
   const handleDictationCancel = useCallback(() => {
     const snap = dictationBaseRef.current;
     if (!snap) return;
-    updatePageById(snap.pageId, {
-      content: snap.baseContent ? `${snap.baseContent}\n` : '',
-    });
+    writeDictation(snap.baseContent ? `${snap.baseContent}\n` : '');
     dictationBaseRef.current = null;
-  }, [updatePageById]);
+  }, [writeDictation]);
 
   const handleAppendMarkdownToActive = useCallback(
     (snippet: string) => {
@@ -1585,11 +1603,13 @@ export const App: React.FC = () => {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         {focusMode && (
-          <header className="app-drag flex h-11 shrink-0 items-center justify-end px-3">
+          <header className="app-no-drag relative z-30 flex h-11 shrink-0 items-center gap-2 px-3">
+            <div aria-hidden="true" className="app-drag h-full flex-1" />
             <button
               type="button"
               onClick={() => setFocusMode(false)}
-              className="app-no-drag flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              aria-label="집중 모드 해제"
+              className="app-no-drag flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <Minimize2 size={13} />
               집중 모드 해제
@@ -1706,7 +1726,7 @@ export const App: React.FC = () => {
             showRawMarkdown={showRawMarkdown}
             onToggleRawMarkdown={() => setShowRawMarkdown((v) => !v)}
             dictationOpen={dictationOpen}
-            onToggleDictation={() => setDictationOpen((v) => !v)}
+            onToggleDictation={() => setDictationOpen(true)}
             aiOpen={aiOpen}
             onToggleAI={() => setAiOpen((v) => !v)}
             onOpenSettings={() => setSettingsOpen(true)}
@@ -1726,6 +1746,14 @@ export const App: React.FC = () => {
           />
         )}
 
+        {syncWarning && !cloudOpen && (
+          <div role="status" className="shrink-0 mx-3 my-1 rounded-xl border border-amber-500/40 bg-[var(--bg-sidebar)] px-4 py-3 text-[13px] shadow-xl">
+            <div className="flex items-start gap-3">
+              <p className="max-h-[28vh] flex-1 overflow-auto break-words">{syncWarning}</p>
+              <button type="button" className="shrink-0 underline" onClick={() => setSyncWarning(null)}>닫기</button>
+            </div>
+          </div>
+        )}
         {/* Multi-Tab Bar (shown when 2+ tabs are open) */}
         {!focusMode && openTabIds.length > 1 && (
           <div className="flex items-center gap-1 px-2.5 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 overflow-x-auto shrink-0 text-[12px]">
@@ -2294,7 +2322,8 @@ export const App: React.FC = () => {
         }}
         onStreamStart={handleDictationStart}
         onStreamText={handleDictationStreamText}
-        onStreamComplete={handleDictationComplete}
+        onStreamComplete={result => flushSync(() => handleDictationComplete(result))}
+        flushSaves={flushPendingSaves}
         onStreamCancel={handleDictationCancel}
         onOpenSettings={() => setSettingsOpen(true)}
       />
@@ -2451,14 +2480,6 @@ export const App: React.FC = () => {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {syncWarning && !cloudOpen && (
-        <div role="status" className="fixed top-5 right-5 z-50 w-[min(34rem,calc(100vw-2.5rem))] rounded-xl border border-amber-500/40 bg-[var(--bg-sidebar)] px-4 py-3 text-[13px] shadow-xl">
-          <div className="flex items-start gap-3">
-            <p className="max-h-[28vh] flex-1 overflow-auto break-words">{syncWarning}</p>
-            <button type="button" className="shrink-0 underline" onClick={() => setSyncWarning(null)}>닫기</button>
-          </div>
-        </div>
-      )}
       {saveStatus === 'failed' && (
         <div role="alert" className="fixed bottom-5 left-5 z-[100] rounded-xl bg-red-700 text-white px-4 py-3 text-sm">
           저장 실패 · 편집 내용이 메모리에 남아 있습니다.
