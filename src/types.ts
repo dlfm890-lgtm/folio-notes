@@ -296,7 +296,7 @@ export interface FolioBridge {
   saveAudioBuffer: (payload: { base64: string; ext: string; label?: string }) => Promise<{ relativePath: string; url: string }>;
   pickImage: () => Promise<{ relativePath: string; url: string } | null>;
   importMarkdown: () => Promise<PageDoc[]>;
-  importDocuments: () => Promise<PageDoc[]>;
+  importDocuments: () => Promise<{ pages: PageDoc[]; failures: { fileName: string; reason: string }[] }>;
   openAsset: (relPath: string) => Promise<boolean>;
   aiRefineDocument: (payload: {
     relPath: string;

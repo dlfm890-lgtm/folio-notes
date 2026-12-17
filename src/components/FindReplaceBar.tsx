@@ -51,7 +51,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
     if (!query || matchCount === 0) return;
     const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const regex = new RegExp(escaped, caseSensitive ? '' : 'i');
-    const next = content.replace(regex, replacement);
+    const next = content.replace(regex, () => replacement);
     if (next !== content) {
       onReplaceContent(next, 1);
     }
@@ -61,7 +61,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
     if (!query || matchCount === 0) return;
     const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const regex = new RegExp(escaped, caseSensitive ? 'g' : 'gi');
-    const next = content.replace(regex, replacement);
+    const next = content.replace(regex, () => replacement);
     if (next !== content) {
       onReplaceContent(next, matchCount);
     }

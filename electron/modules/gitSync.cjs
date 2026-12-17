@@ -94,36 +94,23 @@ function ensureSafeGitignore(cwd) {
   }
 }
 
-function isCryptographicPrivateKeyFile(absPath) {
-  let fd = null;
+// Unknown or unreadable .key files stay out of Git. Bundle directories are
+// traversed by Git, so their individual files still go through the same checks.
+function hasZipHeader(bytes) {
+  return bytes.length >= 4 && bytes.readUInt32LE(0) === 0x04034b50;
+}
+
+function isKeynoteCandidate(filePath) {
+  let fd;
   try {
-    if (!fs.existsSync(absPath)) return false;
-    const st = fs.lstatSync(absPath);
-    if (!st.isFile()) return false; // macOS Keynote bundle directory is NOT a PEM key
-    if (st.size > 1024 * 1024) return false; // Private keys are small text files; >1MB .key is Keynote/binary
-    fd = fs.openSync(absPath, 'r');
-    const head = Buffer.alloc(64);
-    const n = fs.readSync(fd, head, 0, 64, 0);
-    // Apple Keynote single-file .key is a ZIP archive starting with PK\x03\x04
-    if (n >= 4 && head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04) {
-      return false;
-    }
-    const text = head.subarray(0, n).toString('utf8').trimStart();
-    return (
-      text.startsWith('-----BEGIN') ||
-      text.startsWith('PuTTY-User-Key-File') ||
-      text.startsWith('openssh-key-v1')
-    );
+    if (!fs.lstatSync(filePath).isFile()) return false;
+    fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(4);
+    return fs.readSync(fd, header, 0, 4, 0) === 4 && hasZipHeader(header);
   } catch {
     return false;
   } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -165,7 +152,7 @@ function classifyForbiddenGitPath(relPosixPath, cwd = '') {
   }
   // Distinguish Apple Keynote (.key ZIP/package) from cryptographic PEM private keys (.key)
   if (lower.endsWith('.key')) {
-    if (cwd && isCryptographicPrivateKeyFile(path.join(cwd, norm))) {
+    if (!cwd || !isKeynoteCandidate(path.join(cwd, norm))) {
       return 'security';
     }
     return null;
@@ -209,7 +196,8 @@ async function stageSafeVaultChanges(cwd, envPath) {
 
     for (const p of [relPath, origPath]) {
       if (!p) continue;
-      const reason = classifyForbiddenGitPath(p, cwd);
+      const deleted = xy.includes('D') || (p === origPath && xy.includes('R'));
+      const reason = deleted && !fs.existsSync(path.join(cwd, p)) ? null : classifyForbiddenGitPath(p, cwd);
       if (reason === 'system') continue;
       if (reason === 'security') {
         skippedSecurityFiles.push(path.basename(p));
@@ -241,7 +229,7 @@ async function stageSafeVaultChanges(cwd, envPath) {
   const BATCH_SIZE = 50;
   for (let i = 0; i < pathsToStage.length; i += BATCH_SIZE) {
     const slice = pathsToStage.slice(i, i + BATCH_SIZE);
-    await execGitBuffer(['add', '--', ...slice], cwd, envPath);
+    await execGitBuffer(['--literal-pathspecs', 'add', '--', ...slice], cwd, envPath);
   }
 
   return { stagedCount: pathsToStage.length, skippedLargeFiles, skippedSecurityFiles, skippedUnavailableFiles };
@@ -269,8 +257,42 @@ async function hasStagedChanges(cwd, envPath) {
   }
 }
 
+// Validate the index itself, including changes staged outside Folio.
+async function checkStagedFiles(cwd, envPath) {
+  const raw = await execGitBuffer(
+    ['diff', '--cached', '--raw', '--no-renames', '--no-abbrev', '--diff-filter=d', '-z'], cwd, envPath
+  );
+  const fields = raw.toString('utf8').split('\0');
+  for (let i = 0; i < fields.length - 1; i += 2) {
+    const [, mode, , objectId] = fields[i].split(' ');
+    const name = fields[i + 1];
+    const isKey = /\.key$/i.test(name);
+    if (!['100644', '100755'].includes(mode) || (!isKey && isForbiddenGitPath(name, cwd))) {
+      throw new Error(`커밋 대기 목록에 제외 대상이 있습니다. Git에서 스테이징을 해제해 주세요. ${name}`);
+    }
+    if (isKey) {
+      const size = Number(await execGitText(['cat-file', '-s', objectId], cwd, envPath));
+      if (size > MAX_SAFE_GIT_FILE_BYTES || !await isKeynoteArchive(objectId, cwd, envPath)) {
+        throw new Error(`Keynote 문서임을 확인할 수 없어 동기화를 중단했습니다. ${name}`);
+      }
+    }
+  }
+}
+
+async function isKeynoteArchive(objectId, cwd, envPath) {
+  const bytes = await execGitBuffer(['cat-file', 'blob', objectId], cwd, envPath);
+  if (!hasZipHeader(bytes)) return false;
+  try {
+    const archive = await require('jszip').loadAsync(bytes);
+    return Object.keys(archive.files).some(name => /^(Index\/Document\.iwa|Index\.zip|index\.apxl(?:\.gz)?)$/i.test(name));
+  } catch {
+    return false;
+  }
+}
+
 async function commitStagedIfAny(cwd, message, envPath) {
   if (!(await hasStagedChanges(cwd, envPath))) return false;
+  await checkStagedFiles(cwd, envPath);
   await execGitText(['commit', '-m', message], cwd, envPath);
   return true;
 }
@@ -378,7 +400,11 @@ async function preserveCollidingUntrackedFiles(cwd, remoteRef, envPath) {
     if (!st.isFile()) continue;
 
     if (rel === '.gitignore') {
-      // Merge local + remote .gitignore lines cleanly after checkout instead of creating a conflict copy
+      // Keep the user's local ignore rules in the repository's private exclude file.
+      const exclude = path.resolve(cwd, await execGitText(['rev-parse', '--git-path', 'info/exclude'], cwd, envPath));
+      const localRules = fs.readFileSync(abs, 'utf8');
+      fs.mkdirSync(path.dirname(exclude), { recursive: true });
+      fs.appendFileSync(exclude, '\n# Folio: local rules before remote checkout\n' + localRules + '\n');
       fs.unlinkSync(abs);
       continue;
     }
@@ -496,6 +522,7 @@ async function mergeRemoteSafely(cwd, remoteRef, envPath) {
       conflictCopies.length > 0
         ? `Folio merge (충돌 사본 ${conflictCopies.length}개 안전 보관)`
         : `Folio merge ${remoteRef}`;
+    await checkStagedFiles(cwd, envPath);
     await execGitText(['commit', '-m', msg], cwd, envPath);
   } else {
     await commitStagedIfAny(cwd, `Folio merge ${remoteRef}`, envPath);

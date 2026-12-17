@@ -460,11 +460,11 @@ export const storage = {
     });
   },
 
-  async importDocuments(): Promise<PageDoc[]> {
+  async importDocuments() {
     if (window.folio?.importDocuments) {
       return window.folio.importDocuments();
     }
-    return storage.importMarkdown();
+    return { pages: await storage.importMarkdown(), failures: [] };
   },
 
   async openAsset(relPath: string): Promise<boolean> {

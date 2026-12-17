@@ -66,12 +66,23 @@
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "concurrently": "^9.1.2",
-    "electron": "^33.2.1",
+    "electron": "45.8.1",
     "electron-builder": "^26.18.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.2",
     "vite": "^6.0.5",
     "wait-on": "^8.0.1"
+  },
+  "overrides": {
+    "@electron/asar": "4.3.4",
+    "@electron/universal": "3.0.6",
+    "minimatch@>=7 <11.0.8": "11.0.13",
+    "semver@>=7 <7.8.6": "7.8.6",
+    "tar": "8.1.9",
+    "temp": {
+      "rimraf": "5.0.10"
+    },
+    "glob@>=10 <14.0.6": "14.0.6"
   }
 }

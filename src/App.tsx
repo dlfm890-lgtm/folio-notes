@@ -135,14 +135,14 @@ export const App: React.FC = () => {
     dictationLanguage: 'ko-KR',
     dictationCleanup: true,
   });
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'failed'>('saved');
   const [toast, setToast] = useState<string | null>(null);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const saveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const pendingPagesRef = useRef<Map<string, PageDoc>>(new Map());
-  const inFlightSavesRef = useRef<Set<string>>(new Set());
+  const inFlightSavesRef = useRef(new Map<string, Promise<void>>());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusedBlockIdxRef = useRef<number | null>(null);
   const dictationBaseRef = useRef<{
@@ -164,96 +164,70 @@ export const App: React.FC = () => {
     return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '') || fallback;
   }, []);
 
-  const cancelPendingSave = useCallback((pageId: string) => {
-    const t = saveTimersRef.current.get(pageId);
-    if (t) clearTimeout(t);
-    saveTimersRef.current.delete(pageId);
-    pendingPagesRef.current.delete(pageId);
-    if (saveTimersRef.current.size === 0 && inFlightSavesRef.current.size === 0) {
-      setSaveStatus('saved');
-    }
+  const refreshSaveStatus = useCallback(() => {
+    const pending = pendingPagesRef.current;
+    const active = inFlightSavesRef.current;
+    const failed = Array.from(pending.keys()).some(id => !saveTimersRef.current.has(id) && !active.has(id));
+    setSaveStatus(failed ? 'failed' : pending.size || active.size ? 'saving' : 'saved');
   }, []);
 
-  const cancelPendingSavesInFolder = useCallback((folderPrefix: string) => {
-    const norm = folderPrefix.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    if (!norm) return;
-    for (const [id, queuedPage] of pendingPagesRef.current.entries()) {
-      const pf = (queuedPage.folder || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-      if (pf === norm || pf.startsWith(`${norm}/`)) {
-        const t = saveTimersRef.current.get(id);
-        if (t) clearTimeout(t);
-        saveTimersRef.current.delete(id);
-        pendingPagesRef.current.delete(id);
+  const persistPage = useCallback(async (id: string) => {
+    const running = inFlightSavesRef.current.get(id);
+    if (running) return running;
+    const job = (async () => {
+      while (pendingPagesRef.current.has(id)) {
+        const page = pendingPagesRef.current.get(id)!;
+        const saved = await storage.savePage(page);
+        const current = pendingPagesRef.current.get(id);
+        if (current === page) pendingPagesRef.current.delete(id);
+        else if (current) {
+          pendingPagesRef.current.set(id, { ...current, filePath: saved.filePath, fileName: saved.fileName });
+        }
+        setPages(prev => prev.map(p => p.id === id
+          ? { ...p, fileName: saved.fileName, filePath: saved.filePath, updatedAt: saved.updatedAt }
+          : p));
+        if (saveTimersRef.current.has(id)) break;
       }
-    }
-    if (saveTimersRef.current.size === 0 && inFlightSavesRef.current.size === 0) {
-      setSaveStatus('saved');
-    }
-  }, []);
+    })().finally(() => {
+      inFlightSavesRef.current.delete(id);
+      refreshSaveStatus();
+    });
+    inFlightSavesRef.current.set(id, job);
+    refreshSaveStatus();
+    return job;
+  }, [refreshSaveStatus]);
 
   const flushPendingSaves = useCallback(async () => {
-    const queued = Array.from(pendingPagesRef.current.values());
-    if (queued.length === 0) return;
-    for (const t of saveTimersRef.current.values()) {
-      clearTimeout(t);
-    }
+    for (const timer of saveTimersRef.current.values()) clearTimeout(timer);
     saveTimersRef.current.clear();
-    pendingPagesRef.current.clear();
-
-    for (const p of queued) {
-      inFlightSavesRef.current.add(p.id);
+    const results = await Promise.allSettled(Array.from(pendingPagesRef.current.keys(), persistPage));
+    if (results.some(r => r.status === 'rejected') || pendingPagesRef.current.size) {
+      throw new Error('저장하지 못한 편집이 있습니다. 다시 저장해 주세요.');
     }
-    try {
-      const savedResults = await Promise.all(
-        queued.map((p) =>
-          storage.savePage(p).catch((err) => {
-            console.error('Failed to flush pending save:', err);
-            return null;
-          })
-        )
-      );
-      const savedMap = new Map(
-        savedResults.filter((s): s is PageDoc => Boolean(s)).map((s) => [s.id, s])
-      );
-      if (savedMap.size > 0) {
-        setPages((prev) =>
-          prev.map((p) => {
-            const s = savedMap.get(p.id);
-            return s
-              ? { ...p, filePath: s.filePath, fileName: s.fileName, updatedAt: s.updatedAt }
-              : p;
-          })
-        );
-      }
-    } finally {
-      for (const p of queued) {
-        inFlightSavesRef.current.delete(p.id);
-      }
-      if (saveTimersRef.current.size === 0 && inFlightSavesRef.current.size === 0) {
-        setSaveStatus('saved');
-      }
-    }
-  }, []);
+  }, [persistPage]);
 
-  // Flush any debounced 600ms edits immediately when window closes or hides
+  const retrySave = useCallback(() => {
+    void flushPendingSaves().catch(err => showToast(err.message, 6000));
+  }, [flushPendingSaves, showToast]);
+
   useEffect(() => {
-    const onBeforeUnload = () => {
-      void flushPendingSaves();
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!pendingPagesRef.current.size) return;
+      event.preventDefault();
+      event.returnValue = false;
+      retrySave();
+      showToast('편집을 저장한 후 창을 다시 닫아 주세요.');
     };
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        void flushPendingSaves();
-      }
+      if (document.visibilityState === 'hidden') retrySave();
     };
     window.addEventListener('beforeunload', onBeforeUnload);
-    window.addEventListener('pagehide', onBeforeUnload);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('beforeunload', onBeforeUnload);
-      window.removeEventListener('pagehide', onBeforeUnload);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [flushPendingSaves]);
+  }, [retrySave, showToast]);
 
   // Load initial vault & pages
   useEffect(() => {
@@ -378,31 +352,45 @@ export const App: React.FC = () => {
     }
   }, [cloudStatus, showToast, formatIpcError, flushPendingSaves]);
 
+  const vaultRefreshRevision = useRef(0);
+
   // Watch external .md file changes in the Vault folder without clobbering active unsaved typing
   useEffect(() => {
     if (!window.folio?.onVaultChanged) return;
+    let subscribed = true;
     const unsubscribe = window.folio.onVaultChanged(async () => {
-      const [reloaded, reloadedFolders] = await Promise.all([
-        storage.listPages(),
-        storage.listFolders(),
-      ]);
-      setPages((prev) => {
-        if (pendingPagesRef.current.size === 0 && inFlightSavesRef.current.size === 0) {
-          return reloaded;
-        }
-        const prevMap = new Map(prev.map((p) => [p.id, p]));
-        return reloaded.map((diskPage) => {
-          const pending = pendingPagesRef.current.get(diskPage.id);
-          if (pending) return pending;
-          if (inFlightSavesRef.current.has(diskPage.id)) {
-            return prevMap.get(diskPage.id) || diskPage;
+      const revision = ++vaultRefreshRevision.current;
+      try {
+        const [reloaded, reloadedFolders] = await Promise.all([
+          storage.listPages(),
+          storage.listFolders(),
+        ]);
+        if (!subscribed || revision !== vaultRefreshRevision.current) return;
+        setPages((prev) => {
+          const prevMap = new Map(prev.map((p) => [p.id, p]));
+          const merged = reloaded.map((diskPage) => {
+            const pending = pendingPagesRef.current.get(diskPage.id);
+            if (pending) return pending;
+            if (inFlightSavesRef.current.has(diskPage.id)) {
+              return prevMap.get(diskPage.id) || diskPage;
+            }
+            return diskPage;
+          });
+          const ids = new Set(merged.map(p => p.id));
+          for (const page of pendingPagesRef.current.values()) {
+            if (!ids.has(page.id)) merged.push(page);
           }
-          return diskPage;
+          return merged;
         });
-      });
-      setFolders(reloadedFolders);
+        setFolders(reloadedFolders);
+      } catch (err) {
+        console.error('Failed to refresh changed vault files:', err);
+      }
     });
-    return unsubscribe;
+    return () => {
+      subscribed = false;
+      unsubscribe();
+    };
   }, []);
 
   // Listen for background iCloud / OneDrive placeholder download progress
@@ -533,30 +521,15 @@ export const App: React.FC = () => {
     if (existing) clearTimeout(existing);
     pendingPagesRef.current.set(pageToSave.id, pageToSave);
 
-    const timer = setTimeout(async () => {
+    const timer = setTimeout(() => {
       saveTimersRef.current.delete(pageToSave.id);
-      const latestQueued = pendingPagesRef.current.get(pageToSave.id) || pageToSave;
-      pendingPagesRef.current.delete(pageToSave.id);
-      inFlightSavesRef.current.add(latestQueued.id);
-      try {
-        const saved = await storage.savePage(latestQueued);
-        setPages((prev) =>
-          prev.map((p) =>
-            p.id === saved.id
-              ? { ...p, filePath: saved.filePath, fileName: saved.fileName, updatedAt: saved.updatedAt }
-              : p
-          )
-        );
-      } finally {
-        inFlightSavesRef.current.delete(latestQueued.id);
-        if (saveTimersRef.current.size === 0 && inFlightSavesRef.current.size === 0) {
-          setSaveStatus('saved');
-        }
-      }
+      void persistPage(pageToSave.id).catch(err => {
+        showToast(formatIpcError(err, '자동 저장 실패'), 6000);
+      });
     }, 600);
-
     saveTimersRef.current.set(pageToSave.id, timer);
-  }, []);
+    refreshSaveStatus();
+  }, [persistPage, refreshSaveStatus, showToast, formatIpcError]);
 
   const updatePageById = useCallback(
     (pageId: string, patch: Partial<PageDoc>) => {
@@ -584,7 +557,7 @@ export const App: React.FC = () => {
             wikiPattern.lastIndex = 0;
             const synced = {
               ...p,
-              content: (p.content || '').replace(wikiPattern, `[[${newTitle}]]`),
+              content: (p.content || '').replace(wikiPattern, () => `[[${newTitle}]]`),
               updatedAt: new Date().toISOString(),
             };
             scheduleSave(synced);
@@ -731,8 +704,7 @@ export const App: React.FC = () => {
 
   const handleTrashPage = useCallback(
     async (page: PageDoc) => {
-      // Cancel any queued 600ms edit timer so it can never resurrect this trashed note!
-      cancelPendingSave(page.id);
+      await flushPendingSaves();
       const trashed: PageDoc = {
         ...page,
         isTrashed: true,
@@ -750,7 +722,7 @@ export const App: React.FC = () => {
       });
       showToast('휴지통(.trash)으로 이동했습니다.');
     },
-    [activePageId, showToast, cancelPendingSave]
+    [activePageId, showToast, flushPendingSaves]
   );
 
   const handleRestorePage = useCallback(
@@ -770,24 +742,49 @@ export const App: React.FC = () => {
 
   const handleDeleteForever = useCallback(
     async (pageId: string) => {
-      cancelPendingSave(pageId);
-      await storage.deletePagePermanently(pageId);
+      await flushPendingSaves();
+      if (!await storage.deletePagePermanently(pageId)) {
+        showToast('휴지통 파일을 확인할 수 없어 삭제하지 못했습니다.');
+        return;
+      }
       setPages((prev) => prev.filter((p) => p.id !== pageId));
       showToast('마크다운 파일이 영구 삭제되었습니다.');
     },
-    [showToast, cancelPendingSave]
+    [showToast, flushPendingSaves]
   );
 
+  const documentImportInProgress = useRef(false);
   const handleImportMarkdown = useCallback(async () => {
-    const imported = await storage.importDocuments();
-    if (imported.length > 0) {
-      setPages((prev) => [...prev, ...imported]);
-      setActivePageId(imported[0].id);
-      setHomeOpen(false);
-      setMindMapOpen(false);
-      showToast(`${imported.length}개의 문서를 마크다운 노트로 불러왔습니다.`);
+    if (documentImportInProgress.current) return;
+    documentImportInProgress.current = true;
+    try {
+      const { pages: imported, failures } = await storage.importDocuments();
+      if (imported.length > 0) {
+        // Discard a disk snapshot that began before the imported pages were saved.
+        vaultRefreshRevision.current += 1;
+        setPages((prev) => {
+          const pagesById = new Map(prev.map((page) => [page.id, page]));
+          for (const page of imported) pagesById.set(page.id, page);
+          return Array.from(pagesById.values());
+        });
+        setActivePageId(imported[0].id);
+        setHomeOpen(false);
+        setMindMapOpen(false);
+        setShowRawMarkdown(false);
+        setActiveSplitPane('left');
+      }
+      if (failures.length > 0) {
+        const details = failures.map(({ fileName, reason }) => `${fileName}: ${reason}`).join(' · ');
+        showToast(`문서 ${imported.length}개를 가져왔습니다. 실패 ${failures.length}개 · ${details}`, 9000);
+      } else if (imported.length > 0) {
+        showToast(`${imported.length}개의 문서를 마크다운 노트로 불러왔습니다.`);
+      }
+    } catch (err) {
+      showToast(formatIpcError(err, '문서 가져오기 실패'), 9000);
+    } finally {
+      documentImportInProgress.current = false;
     }
-  }, [showToast]);
+  }, [formatIpcError, showToast]);
 
   const handleExportMarkdown = useCallback(
     async (page: PageDoc) => {
@@ -872,8 +869,7 @@ export const App: React.FC = () => {
   const handleDeleteFolder = useCallback(
     async (relativePath: string) => {
       try {
-        // Cancel any queued 600ms save timers inside this folder so deleted folders never resurrect!
-        cancelPendingSavesInFolder(relativePath);
+        await flushPendingSaves();
         const res = await storage.deleteFolder(relativePath);
         setFolders(res.folders);
         setPages(res.pages);
@@ -887,7 +883,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [showToast, formatIpcError, cancelPendingSavesInFolder]
+    [showToast, formatIpcError, flushPendingSaves]
   );
 
   const handleChooseVault = useCallback(async () => {
@@ -1977,6 +1973,7 @@ export const App: React.FC = () => {
                 />
               ) : (
                 <BlockEditor
+                  key={activePage.id}
                   pageId={activePage.id}
                   markdown={activePage.content}
                   allPages={pages}
@@ -2299,6 +2296,7 @@ export const App: React.FC = () => {
 
       {/* Cloud Sync Modal (Google Drive, iCloud, GitHub) */}
       <CloudSyncModal
+        beforeSync={flushPendingSaves}
         open={cloudOpen}
         onClose={() => setCloudOpen(false)}
         onVaultSwitched={(res) => {
@@ -2448,9 +2446,15 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+      {saveStatus === 'failed' && (
+        <div role="alert" className="fixed bottom-5 left-5 z-[100] rounded-xl bg-red-700 text-white px-4 py-3 text-sm">
+          저장 실패 · 편집 내용이 메모리에 남아 있습니다.
+          <button className="ml-3 underline" onClick={retrySave}>다시 저장</button>
+        </div>
+      )}
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-[13px] font-medium shadow-2xl">
+        <div className="fixed bottom-5 right-5 z-50 max-w-[min(34rem,calc(100vw-2.5rem))] max-h-[35vh] overflow-auto break-words px-4 py-2.5 rounded-xl bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-[13px] font-medium shadow-2xl">
           {toast}
         </div>
       )}

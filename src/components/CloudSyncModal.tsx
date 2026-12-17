@@ -17,6 +17,7 @@ import { storage } from '../utils/storage';
 import { isWindowsPlatform } from '../utils/platform';
 
 interface CloudSyncModalProps {
+  beforeSync: () => Promise<void>;
   open: boolean;
   onClose: () => void;
   onVaultSwitched: (data: {
@@ -44,6 +45,7 @@ interface UnifiedDriveItem {
 export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   open,
   onClose,
+  beforeSync,
   onVaultSwitched,
   onGitSynced,
   onChooseCustomFolder,
@@ -96,6 +98,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     setMessage(null);
     try {
       const shouldCopy = hasExistingNotes ? false : copyExisting;
+      await beforeSync();
       const res = await storage.connectCloudDrive(targetPath, shouldCopy);
       setStatus(res.cloudStatus);
       onVaultSwitched(res);
@@ -117,6 +120,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     setBusyAction('reload');
     setMessage(null);
     try {
+      await beforeSync();
       const res = await storage.reloadVault();
       setStatus(res.cloudStatus);
       onGitSynced(res.pages, '클라우드 보관함의 최신 노트를 다시 불러왔습니다.', res.folders);
@@ -143,6 +147,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     setBusyAction(mode === 'pull' ? 'git-pull' : 'git');
     setMessage(null);
     try {
+      await beforeSync();
       const res = await storage.syncGit(gitRemote, mode);
       onGitSynced(res.pages, res.message, res.folders, res.status);
       const updated = await storage.getCloudStatus();

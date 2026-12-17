@@ -89,31 +89,26 @@ function isMacDatalessStat(st) {
  * Async file read with strict timeout so a stalled cloud filter driver (iCloud / OneDrive)
  * never blocks the Electron main thread or stalls loading of already-downloaded local notes.
  */
-function readFileAsyncWithTimeout(fullPath, timeoutMs = 8000, readImpl = fsp.readFile) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      const err = new Error(`클라우드 파일 응답 시간 초과 (${Math.round(timeoutMs / 1000)}초)`);
-      err.code = 'ETIMEDOUT';
-      reject(err);
-    }, timeoutMs);
-
-    Promise.resolve(readImpl(fullPath, 'utf-8'))
-      .then((content) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(content);
-      })
-      .catch((err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(err);
-      });
+async function readFileAsyncWithTimeout(fullPath, timeoutMs = 8000, readImpl = fsp.readFile, signal) {
+  const controller = new AbortController();
+  let timer;
+  const cancelled = new Promise((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
   });
+  const cancel = () => controller.abort(signal.reason);
+  signal?.throwIfAborted();
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    timer = setTimeout(() => {
+      const error = new Error(`클라우드 파일 응답 시간 초과 (${Math.round(timeoutMs / 1000)}초)`);
+      error.code = 'ETIMEDOUT';
+      controller.abort(error);
+    }, timeoutMs);
+    return await Promise.race([readImpl(fullPath, { encoding: 'utf8', signal: controller.signal }), cancelled]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 async function runWithConcurrency(items, concurrency, worker) {
@@ -326,127 +321,82 @@ function createCloudHydrationManager({
   concurrency = 3,
   readFileImpl = fsp.readFile,
 }) {
-  let state = {
-    active: false,
-    total: 0,
-    completed: 0,
-    failed: 0,
-    currentFile: '',
-    failedFiles: [],
-  };
+  const emptyState = () => ({
+    active: false, total: 0, completed: 0, failed: 0, currentFile: '', failedFiles: [],
+  });
+  let state = emptyState();
+  let controller = new AbortController();
+  const queued = new Map();
+  const inProgress = new Set();
+  const failures = new Map();
 
-  let queuedMap = new Map();
-  let running = false;
+  const getStatus = () => ({ ...state, failed: failures.size, failedFiles: [...failures.values()] });
+  const emit = () => onProgress?.(getStatus());
 
-  const emitProgress = () => {
-    if (typeof onProgress === 'function') {
-      onProgress({
-        ...state,
-        failedFiles: [...state.failedFiles],
+  async function drain(signal) {
+    state = { ...emptyState(), active: true, total: queued.size + failures.size };
+    let sinceUpdate = 0;
+    while (queued.size && !signal.aborted) {
+      const batch = Array.from(queued.values());
+      queued.clear();
+      for (const item of batch) inProgress.add(item.filePath);
+      await runWithConcurrency(batch, concurrency, async (item) => {
+        if (signal.aborted) return;
+        state.currentFile = item.title;
+        emit();
+        try {
+          await readFileAsyncWithTimeout(item.filePath, perFileTimeoutMs, readFileImpl, signal);
+        } catch (err) {
+          if (signal.aborted) return;
+          failures.set(item.filePath, { ...item, error: err?.message || '다운로드 실패' });
+          emit();
+          return;
+        }
+        if (signal.aborted) return;
+        state.completed++;
+        if (++sinceUpdate >= 4) {
+          sinceUpdate = 0;
+          onBatchHydrated?.();
+        }
+        emit();
       });
     }
-  };
-
-  const runQueue = async () => {
-    if (running) return;
-    const batch = Array.from(queuedMap.values());
-    queuedMap.clear();
-    if (batch.length === 0) return;
-
-    running = true;
-    state = {
-      active: true,
-      total: batch.length,
-      completed: 0,
-      failed: 0,
-      currentFile: batch[0]?.title || '',
-      failedFiles: [],
-    };
-    emitProgress();
-
-    let hydratedSinceNotify = 0;
-
-    await runWithConcurrency(batch, concurrency, async (item) => {
-      state.currentFile = item.title;
-      emitProgress();
-      try {
-        await readFileAsyncWithTimeout(item.filePath, perFileTimeoutMs, readFileImpl);
-        state.completed += 1;
-        hydratedSinceNotify += 1;
-        // Refresh UI incrementally every 4 downloaded notes so notes appear progressively
-        if (hydratedSinceNotify >= 4) {
-          hydratedSinceNotify = 0;
-          if (typeof onBatchHydrated === 'function') onBatchHydrated();
-        }
-      } catch (err) {
-        state.failed += 1;
-        state.failedFiles.push({
-          filePath: item.filePath,
-          title: item.title,
-          folder: item.folder || '',
-          error: err?.message || '다운로드 실패',
-        });
-      }
-      emitProgress();
-    });
-
-    running = false;
+    if (signal.aborted) return;
+    inProgress.clear();
     state.active = false;
     state.currentFile = '';
-    emitProgress();
+    emit();
+    if (sinceUpdate) onBatchHydrated?.();
+  }
 
-    if (hydratedSinceNotify > 0 && typeof onBatchHydrated === 'function') {
-      onBatchHydrated();
+  function enqueue(files) {
+    for (const item of files || []) {
+      const key = item?.filePath;
+      if (!key || queued.has(key) || inProgress.has(key) || failures.has(key)) continue;
+      queued.set(key, item);
+      if (state.active) state.total++;
     }
-
-    // If more files were enqueued while running, drain them next
-    if (queuedMap.size > 0) {
-      void runQueue();
-    }
-  };
+    if (!state.active && queued.size) void drain(controller.signal);
+  }
 
   return {
-    enqueue(files) {
-      if (!Array.isArray(files) || files.length === 0) return;
-      for (const f of files) {
-        if (f?.filePath) {
-          queuedMap.set(f.filePath, f);
-        }
-      }
-      if (!running) {
-        void runQueue();
-      }
-    },
+    enqueue,
+    getStatus,
     retryFailed() {
-      if (running || state.failedFiles.length === 0) return false;
-      const toRetry = state.failedFiles.map((f) => ({
-        filePath: f.filePath,
-        title: f.title,
-        folder: f.folder || '',
-        reason: 'retry',
-      }));
-      this.enqueue(toRetry);
+      if (state.active || failures.size === 0) return false;
+      const retry = Array.from(failures.values());
+      failures.clear();
+      enqueue(retry);
       return true;
     },
-    getStatus() {
-      return {
-        ...state,
-        failedFiles: [...state.failedFiles],
-      };
-    },
     reset() {
-      queuedMap.clear();
-      if (!running) {
-        state = {
-          active: false,
-          total: 0,
-          completed: 0,
-          failed: 0,
-          currentFile: '',
-          failedFiles: [],
-        };
-        emitProgress();
-      }
+      controller.abort();
+      controller = new AbortController();
+      queued.clear();
+      inProgress.clear();
+      failures.clear();
+      state = emptyState();
+      emit();
     },
   };
 }

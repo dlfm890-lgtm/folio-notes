@@ -2690,6 +2690,12 @@ function escapeICS(text) {
     .replace(/;/g, '\\;');
 }
 
+function isCalendarDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(value + 'T00:00:00Z');
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
+
 async function getScheduledItems({ from, to, includeDone = false } = {}) {
   const pages = (await listAllPagesAsync()).filter((p) => !p.isTrashed);
   const dbMap = new Map(pages.filter((p) => p.type === 'database').map((db) => [db.id, db.title]));
@@ -2698,6 +2704,7 @@ async function getScheduledItems({ from, to, includeDone = false } = {}) {
     const dueDate = p.props?.dueDate || p.yamlMeta?.dueDate || p.yamlMeta?.date || '';
     if (!dueDate || !/^\d{4}-\d{2}-\d{2}/.test(String(dueDate))) continue;
     const dateOnly = String(dueDate).slice(0, 10);
+    if (!isCalendarDate(dateOnly)) continue;
     const done = Boolean(p.props?.done) || p.props?.status === '완료';
     if (!includeDone && done) continue;
     if (from && dateOnly < from) continue;
@@ -2732,6 +2739,7 @@ function buildScheduleICS(items) {
   ];
 
   for (const item of items) {
+    if (!isCalendarDate(item.dueDate)) continue;
     const dt = item.dueDate.replace(/-/g, '');
     const nextDate = new Date(`${item.dueDate}T00:00:00Z`);
     nextDate.setUTCDate(nextDate.getUTCDate() + 1);
@@ -3227,7 +3235,7 @@ function startAgentBridgeServer() {
 
       if (req.method === 'POST' && pathname === '/api/schedule') {
         const body = await readJsonBody(req);
-        if (!body.title || !body.dueDate) {
+        if (!body.title || !isCalendarDate(body.dueDate)) {
           return sendJson(400, { error: 'title and dueDate (YYYY-MM-DD) are required' });
         }
         const all = (await listAllPagesAsync()).filter((p) => !p.isTrashed);
@@ -3633,13 +3641,18 @@ ipcMain.handle('vault:importDocuments', async () => {
       { name: '문서 파일', extensions: ['hwpx', 'docx', 'pdf', 'md', 'markdown', 'txt'] },
     ],
   });
-  if (result.canceled || !result.filePaths.length) return [];
+  const pages = [];
+  const failures = [];
+  if (result.canceled || !result.filePaths.length) return { pages, failures };
 
-  ensureVaultStructure(config.vaultPath, true);
-  const imported = [];
+  const vaultPath = config.vaultPath;
+  ensureVaultStructure(vaultPath, true);
 
   for (const srcPath of result.filePaths) {
+    const fileName = path.basename(srcPath);
+    let copiedAssetPath;
     try {
+      if (config.vaultPath !== vaultPath) throw new Error('가져오는 중 보관함이 변경되었습니다.');
       const ext = path.extname(srcPath).toLowerCase();
       const baseName = path.basename(srcPath, ext);
       const nowIso = new Date().toISOString();
@@ -3665,6 +3678,7 @@ ipcMain.handle('vault:importDocuments', async () => {
                 })
                 .catch(() => {});
             }
+            failures.push({ fileName, reason: pdfScan.criticalFindings.join(', ') || 'PDF 보안 검사 실패' });
             continue;
           }
           if (pdfScan.warningFindings.length > 0) {
@@ -3673,30 +3687,38 @@ ipcMain.handle('vault:importDocuments', async () => {
         }
 
         // Save verified file into _assets/
-        const safeBase = sanitizeFilename(baseName).slice(0, 48);
-        const assetFile = `doc-${Date.now()}-${safeBase}${ext}`;
+        const safeBase = sanitizeFilename(baseName).replace(/[()]/g, '_').slice(0, 48);
+        const assetFile = `doc-${crypto.randomUUID()}-${safeBase}${ext}`;
         attachRel = `_assets/${assetFile}`;
-        fs.copyFileSync(srcPath, path.join(config.vaultPath, '_assets', assetFile));
+        copiedAssetPath = path.join(vaultPath, '_assets', assetFile);
+        await fs.promises.copyFile(srcPath, copiedAssetPath);
 
         if (ext === '.hwpx') {
           icon = '📘';
           category = '한글문서';
-          body = await extractHwpxMarkdown(srcPath, config.vaultPath);
+          body = await extractHwpxMarkdown(copiedAssetPath, vaultPath);
         } else if (ext === '.docx') {
           icon = '📝';
           category = '워드문서';
-          body = await extractDocxMarkdown(srcPath, config.vaultPath);
+          body = await extractDocxMarkdown(copiedAssetPath, vaultPath);
         } else {
           icon = '📕';
           category = 'PDF논문';
-          body = await extractPdfMarkdown(srcPath);
+          try {
+            body = await extractPdfMarkdown(copiedAssetPath);
+          } catch (err) {
+            // A parser failure can still leave a viewable PDF, provided the copied bytes pass inspection.
+            if (!inspectPdfFileSecurity(copiedAssetPath).safe) throw err;
+            body = '*(PDF 텍스트를 추출하지 못했습니다. 첨부한 원본이나 미리보기에서 내용을 확인할 수 있습니다.)*';
+          }
         }
 
-        const header = `> [!NOTE] 📎 원본 문서 첨부: [${path.basename(srcPath)}](${attachRel})\n\n`;
-        const pdfBlock = ext === '.pdf' ? `![📕 ${path.basename(srcPath)}](${attachRel})\n\n` : '';
+        const label = fileName.replace(/\[/g, '［').replace(/\]/g, '］').replace(/[\r\n]/g, ' ');
+        const header = `> [!NOTE] 📎 원본 문서 첨부: [${label}](${attachRel})\n\n`;
+        const pdfBlock = ext === '.pdf' ? `![📕 ${label}](${attachRel})\n\n` : '';
         body = `${pdfWarningCallout}${header}${pdfBlock}${body || '*(텍스트를 추출할 수 없는 이미지 기반 문서입니다. 위 PDF 미리보기를 보거나 ✨ AI 정밀 변환 버튼을 눌러보세요.)*'}`;
       } else {
-        const raw = fs.readFileSync(srcPath, 'utf-8');
+        const raw = await fs.promises.readFile(srcPath, 'utf-8');
         const parsed = matter(raw);
         body = parsed.content.replace(/^\n/, '');
       }
@@ -3724,19 +3746,33 @@ ipcMain.handle('vault:importDocuments', async () => {
         createdAt: nowIso,
         updatedAt: nowIso,
       };
-      const saved = await savePageToDisk(page);
-      imported.push(saved);
+      if (config.vaultPath !== vaultPath) throw new Error('가져오는 중 보관함이 변경되었습니다.');
+      pages.push(await savePageToDisk(page));
     } catch (err) {
+      if (copiedAssetPath) await fs.promises.unlink(copiedAssetPath).catch(() => {});
+      failures.push({ fileName, reason: err?.message || '가져오기 실패' });
       console.error('Failed to import document:', srcPath, err);
     }
   }
-  return imported;
+  return { pages, failures };
 });
+
+function resolveAttachmentPath(relPath) {
+  const raw = String(relPath);
+  const isUrl = raw.startsWith('folio-asset://local/');
+  const clean = raw.replace(/^folio-asset:\/\/local\//, '').replace(/^\/+/, '');
+  const literal = path.resolve(config.vaultPath, clean);
+  if (!isUrl && isPathInsideVault(literal, config.vaultPath) && fs.existsSync(literal)) return literal;
+  try {
+    return path.resolve(config.vaultPath, decodeURIComponent(clean));
+  } catch {
+    return literal;
+  }
+}
 
 ipcMain.handle('vault:openAsset', async (_e, relPath) => {
   if (!relPath) return false;
-  const clean = String(relPath).replace(/^folio-asset:\/\/local\//, '').replace(/^\/+/, '');
-  const fullPath = path.resolve(config.vaultPath, decodeURIComponent(clean));
+  const fullPath = resolveAttachmentPath(relPath);
   if (!isPathInsideVault(fullPath, config.vaultPath)) return false;
   if (!fs.existsSync(fullPath)) return false;
 
@@ -3771,8 +3807,7 @@ ipcMain.handle('vault:openAsset', async (_e, relPath) => {
 ipcMain.handle('vault:aiRefineDocument', async (_e, payload) => {
   const { relPath, currentContent, fileName } = payload || {};
   if (!relPath) throw new Error('첨부된 원본 파일 경로가 없습니다.');
-  const clean = String(relPath).replace(/^folio-asset:\/\/local\//, '').replace(/^\/+/, '');
-  const fullPath = path.resolve(config.vaultPath, decodeURIComponent(clean));
+  const fullPath = resolveAttachmentPath(relPath);
   if (!isPathInsideVault(fullPath, config.vaultPath)) {
     throw new Error('허용되지 않은 파일 경로입니다.');
   }

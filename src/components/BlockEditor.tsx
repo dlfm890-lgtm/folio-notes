@@ -194,7 +194,7 @@ export const BlockEditor: React.FC<BlockEditorProps> = ({
     let m: RegExpExecArray | null;
     while ((m = rx.exec(markdown || '')) !== null) {
       const relPath = m[2].trim();
-      const normPath = decodeURIComponent(relPath).toLowerCase();
+      const normPath = relPath.toLowerCase();
       const ext = m[3].toLowerCase() as 'pdf' | 'hwpx' | 'docx';
       const name = (m[1] || relPath.split('/').pop() || '문서')
         .replace(/^(?:📎\s*원본 문서 첨부:|📕|📘|📝)\s*/i, '')

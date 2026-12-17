@@ -49,7 +49,7 @@ interface TopBarProps {
   page: PageDoc | null;
   breadcrumbs: PageDoc[];
   onSelectPage: (id: string) => void;
-  saveStatus: 'saved' | 'saving';
+  saveStatus: 'saved' | 'saving' | 'failed';
   showRawMarkdown: boolean;
   onToggleRawMarkdown: () => void;
   dictationOpen: boolean;
@@ -201,7 +201,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       {page && (
         <div className="app-no-drag flex items-center gap-1 shrink-0">
           <span className="text-[11.5px] text-[var(--text-muted)] mr-1.5 flex items-center gap-1">
-            {saveStatus === 'saving' ? (
+            {saveStatus === 'failed' ? '저장 실패' : saveStatus === 'saving' ? (
               '저장 중...'
             ) : (
               <>
