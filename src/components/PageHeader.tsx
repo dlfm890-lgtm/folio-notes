@@ -198,7 +198,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         )}
 
         {/* Hover Controls (Add Icon / Add Cover) */}
-        <div className="group/controls flex items-center gap-2 mb-2 min-h-[24px]">
+        <div className="group/controls flex flex-wrap items-center gap-2 mb-2 min-h-[24px]">
           {!page.icon && (
             <button
               type="button"
@@ -230,13 +230,15 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
             </button>
           )}
           {!compact && folders.length > 0 && (
-            <label className="flex items-center gap-1 px-2 py-0.5 rounded text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer">
-              <Folder size={12} />
+            <label className="relative flex max-w-full min-w-0 items-center gap-1 px-2 py-0.5 rounded text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] focus-within:ring-2 focus-within:ring-blue-500 cursor-pointer">
+              <Folder size={12} className="shrink-0" />
+              <span aria-hidden="true" className="min-w-0 [overflow-wrap:anywhere]">/{page.folder || ' (루트)'} ▾</span>
               <select
                 value={page.folder || ''}
                 onChange={(e) => onUpdatePage({ folder: e.target.value })}
-                className="bg-transparent outline-none cursor-pointer text-[12px]"
-                title="실제 OS 저장 폴더 변경"
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                aria-label="저장 폴더 변경"
+                title={`저장 폴더 변경 · /${page.folder || ' (루트)'}`}
               >
                 <option value="" className="bg-[var(--bg-elevated)]">
                   / (루트)

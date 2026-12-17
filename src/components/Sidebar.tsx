@@ -910,6 +910,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     });
   };
 
+  const windowInset = window.folio?.platform === 'darwin' ? Math.ceil(84 / uiFontScale) : 12;
+  const stackVault = width - windowInset < 165;
   const filteredTrash = trashedPages.filter((p) =>
     (p.title || '제목 없음').toLowerCase().includes(trashQuery.toLowerCase())
   );
@@ -919,25 +921,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       style={{ width }}
       className="relative h-full shrink-0 flex flex-col bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] select-none"
     >
-      {/* Window Drag Header (macOS leaves 78px for traffic lights; Windows uses native bar) */}
+      {/* Native macOS controls keep their physical size when the UI zoom changes. */}
       <div
-        className={`app-drag h-11 flex items-center justify-between pr-2.5 shrink-0 ${
-          window.folio?.platform === 'win32' ? 'pl-3' : 'pl-[78px]'
-        }`}
+        className={`app-drag flex min-h-11 items-center justify-between gap-1 pr-2.5 py-1 shrink-0 ${stackVault ? 'flex-col-reverse' : ''}`}
+        style={{ paddingLeft: stackVault ? 10 : windowInset }}
       >
         <button
           type="button"
           onClick={onChooseVault}
-          className="app-no-drag flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)] text-[13px] font-semibold truncate max-w-[145px]"
+          className="app-no-drag flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-[var(--bg-hover)] text-[13px] font-semibold min-w-0 text-left leading-snug"
           title={`보관함: ${vaultInfo.vaultPath}\n클릭하여 보관함 폴더 변경`}
         >
           <span className="w-4 h-4 rounded bg-gradient-to-br from-blue-500 to-indigo-500 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
             F
           </span>
-          <span className="truncate">{vaultInfo.vaultName}</span>
+          <span className="min-w-0 max-h-24 overflow-y-auto [overflow-wrap:anywhere]">{vaultInfo.vaultName}</span>
         </button>
 
-        <div className="app-no-drag flex items-center gap-0.5">
+        <div className={`app-no-drag flex shrink-0 items-center gap-0.5 ${stackVault ? 'self-end min-h-9' : ''}`}>
           <button
             type="button"
             onClick={onOpenVaultInFinder}

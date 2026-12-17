@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Network, ListTree, Workflow, Minus,
   ZoomIn,
   ZoomOut,
   RotateCcw,
@@ -13,6 +14,8 @@ import {
 } from 'lucide-react';
 import { AISettings, PageDoc } from '../types';
 import { storage } from '../utils/storage';
+
+import { useMapCamera } from './useMapCamera';
 
 interface MindNode {
   id: string;
@@ -172,91 +175,84 @@ function treeToOutlineMarkdown(root: MindNode): string {
   return lines.join('\n').trim();
 }
 
-function computeTreeLayout(
-  root: MindNode,
-  collapsedIds: Set<string>
-): { nodes: LayoutNode[]; edges: LayoutEdge[]; width: number; height: number } {
-  const V_GAP = 14;
-  const H_GAP = 72;
+type Direction = 'center' | 'right' | 'down';
 
-  const measureBox = (label: string, isRoot: boolean) => {
-    const units = Array.from(label).reduce((acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 13 : 7.8), 0);
-    const maxW = isRoot ? 240 : 220;
-    const minW = isRoot ? 150 : 108;
-    const rawW = units + (isRoot ? 44 : 36);
-    if (rawW <= maxW) {
-      return { w: Math.max(minW, Math.ceil(rawW)), h: isRoot ? 48 : 40 };
-    }
-    // Wrap gracefully into 2 lines instead of ugly truncation
-    return { w: maxW, h: isRoot ? 64 : 56 };
-  };
-
-  const subtreeHeight = (node: MindNode): number => {
-    const { h } = measureBox(node.label, node.level === 0);
-    if (collapsedIds.has(node.id) || node.children.length === 0) return h;
-    const kidsSum = node.children.reduce((sum, c) => sum + subtreeHeight(c), 0);
-    return Math.max(h, kidsSum + V_GAP * (node.children.length - 1));
-  };
-
+function computeTreeLayout(root: MindNode, collapsed: Set<string>, direction: Direction) {
   const nodes: LayoutNode[] = [];
   const edges: LayoutEdge[] = [];
-  let maxX = 420;
-  let maxY = 300;
-
-  const place = (
-    node: MindNode,
-    x: number,
-    yStart: number,
-    colorIdx: number,
-    parentRight?: { x: number; y: number }
-  ) => {
+  const vertical = direction === 'down';
+  const gap = vertical ? 22 : 16;
+  const ctx = document.createElement('canvas').getContext('2d')!;
+  const measure = (node: MindNode, color: number) => {
     const isRoot = node.level === 0;
-    const { w, h } = measureBox(node.label, isRoot);
-    const totalH = subtreeHeight(node);
-    const yCenter = yStart + totalH / 2;
-    const isCollapsed = collapsedIds.has(node.id);
-
-    nodes.push({
-      node,
-      x,
-      y: yCenter - h / 2,
-      width: w,
-      height: h,
-      colorIdx,
-      collapsed: isCollapsed,
-      childCount: node.children.length,
-    });
-
-    maxX = Math.max(maxX, x + w + 80);
-    maxY = Math.max(maxY, yStart + totalH + 60);
-
-    if (parentRight) {
-      edges.push({
-        id: `e_${node.id}`,
-        x1: parentRight.x,
-        y1: parentRight.y,
-        x2: x,
-        y2: yCenter,
-        color: PALETTE[colorIdx % PALETTE.length].stroke,
-      });
+    const font = isRoot ? 16 : node.level === 1 ? 14 : 13;
+    ctx.font = `${node.level < 2 ? 650 : 500} ${font}px system-ui, sans-serif`;
+    const extra = node.children.length ? 66 : 34;
+    const width = Math.min(isRoot ? 254 : 208, Math.max(isRoot ? 156 : 104,
+      Math.ceil(ctx.measureText(node.label).width) + extra));
+    let lines = 1, used = 0;
+    for (const ch of node.label) {
+      const advance = ctx.measureText(ch).width;
+      if (used + advance > width - extra) {
+        lines++;
+        used = 0;
+      }
+      used += advance;
     }
-
-    if (!isCollapsed && node.children.length > 0) {
-      const kidsTotal =
-        node.children.reduce((s, c) => s + subtreeHeight(c), 0) +
-        V_GAP * (node.children.length - 1);
-      let cursorY = yCenter - kidsTotal / 2;
-      node.children.forEach((child, idx) => {
-        const cColor = isRoot ? idx % PALETTE.length : colorIdx;
-        const cH = subtreeHeight(child);
-        place(child, x + w + H_GAP, cursorY, cColor, { x: x + w, y: yCenter });
-        cursorY += cH + V_GAP;
-      });
+    const height = Math.max(isRoot ? 54 : 42, 20 + lines * (isRoot ? 23 : 21));
+    const item: LayoutNode = {node, colorIdx: color, width, height, x: 0, y: 0,
+      collapsed: collapsed.has(node.id), childCount: node.children.length};
+    return item;
+  };
+  interface Branch { item: LayoutNode; children: Branch[]; span: number }
+  const extent = (children: Branch[]) => children.reduce((n, b) => n + b.span + gap, 0) - gap;
+  const build = (node: MindNode, color: number): Branch => {
+    const item = measure(node, color);
+    const children = item.collapsed ? [] : node.children.map((child, i) => build(child, node === root ? i : color));
+    return {item, children, span: Math.max(vertical ? item.width : item.height, extent(children))};
+  };
+  const top = build(root, 0);
+  top.item.x = -top.item.width / 2;
+  top.item.y = -top.item.height / 2;
+  nodes.push(top.item);
+  const place = (parent: LayoutNode, children: Branch[], sign: number) => {
+    const cx = parent.x + parent.width / 2;
+    const cy = parent.y + parent.height / 2;
+    let cursor = (vertical ? cx : cy) - extent(children) / 2;
+    for (const branch of children) {
+      const child = branch.item;
+      const center = cursor + branch.span / 2;
+      const x1 = vertical ? cx : cx + sign * parent.width / 2;
+      const y1 = vertical ? parent.y + parent.height : cy;
+      const x2 = vertical ? center : x1 + sign * 52;
+      const y2 = vertical ? y1 + 50 : center;
+      child.x = vertical ? center - child.width / 2 : x2 - (sign < 0 ? child.width : 0);
+      child.y = vertical ? y2 : center - child.height / 2;
+      nodes.push(child);
+      edges.push({id: child.node.id, x1, y1, x2, y2, color: PALETTE[child.colorIdx % PALETTE.length].stroke});
+      place(child, branch.children, sign);
+      cursor += branch.span + gap;
     }
   };
-
-  place(root, 48, 40, 0);
-  return { nodes, edges, width: maxX, height: maxY };
+  if (direction === 'center') {
+    // Keep branches on the same side as siblings fold and expand.
+    const sides: Branch[][] = [[], []];
+    const weights = [0, 0];
+    const leaves = (node: MindNode): number =>
+      node.children.reduce((n, child) => n + leaves(child), 0) || 1;
+    for (const branch of top.children) {
+      const side = weights[0] <= weights[1] ? 0 : 1;
+      sides[side].push(branch);
+      weights[side] += leaves(branch.item.node);
+    }
+    place(top.item, sides[0], 1);
+    place(top.item, sides[1], -1);
+  } else place(top.item, top.children, 1);
+  const left = Math.min(...nodes.map(n => n.x));
+  const right = Math.max(...nodes.map(n => n.x + n.width));
+  const up = Math.min(...nodes.map(n => n.y));
+  const bottom = Math.max(...nodes.map(n => n.y + n.height));
+  return {nodes, edges, width: right - left, height: bottom - up, x: (right + left) / 2, y: (bottom + up) / 2};
 }
 
 interface MindMapViewProps {
@@ -273,16 +269,12 @@ export const MindMapView: React.FC<MindMapViewProps> = ({
   onAppendOutlineToPage,
 }) => {
   const [tree, setTree] = useState<MindNode | null>(null);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 24, y: 24 });
-  const [isPanning, setIsPanning] = useState(false);
+  const [direction, setDirection] = useState<Direction>('center');
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [insertedToast, setInsertedToast] = useState(false);
 
-  const canvasRef = useRef<HTMLDivElement | null>(null);
-  const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const lastGeneratedKeyRef = useRef<string>('');
 
   const contentHash = useMemo(
@@ -381,32 +373,13 @@ export const MindMapView: React.FC<MindMapViewProps> = ({
   }, [page.id, contentHash, generateWithAI]);
 
   const layout = useMemo(
-    () => (tree ? computeTreeLayout(tree, collapsedIds) : null),
-    [tree, collapsedIds]
+    () => tree ? computeTreeLayout(tree, collapsedIds, direction) : null,
+    [tree, collapsedIds, direction]
   );
-
-  const fitToView = useCallback(() => {
-    const el = canvasRef.current;
-    if (!el || !layout) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const scaleX = (rect.width - 48) / layout.width;
-    const scaleY = (rect.height - 48) / layout.height;
-    const nextZoom = Math.min(1.05, Math.max(0.45, Math.min(scaleX, scaleY)));
-    const nextPanX = Math.max(20, (rect.width - layout.width * nextZoom) / 2);
-    const nextPanY = Math.max(20, (rect.height - layout.height * nextZoom) / 2);
-    setZoom(Number(nextZoom.toFixed(2)));
-    setPan({ x: Math.round(nextPanX), y: Math.round(nextPanY) });
-  }, [layout]);
-
-  // Auto-fit nicely whenever a new tree is rendered
-  useEffect(() => {
-    if (!layout) return;
-    const t = setTimeout(fitToView, 40);
-    return () => clearTimeout(t);
-  }, [tree, fitToView]);
+  const camera = useMapCamera(layout);
 
   const toggleCollapse = (id: string) => {
+    camera.pin(id);
     setCollapsedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -424,35 +397,8 @@ export const MindMapView: React.FC<MindMapViewProps> = ({
     setTimeout(() => setInsertedToast(false), 2200);
   };
 
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return;
-    setIsPanning(true);
-    panStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isPanning || !panStartRef.current) return;
-    setPan({
-      x: panStartRef.current.panX + (e.clientX - panStartRef.current.x),
-      y: panStartRef.current.panY + (e.clientY - panStartRef.current.y),
-    });
-  };
-
-  const handleMouseUp = () => {
-    setIsPanning(false);
-    panStartRef.current = null;
-  };
-
-  const handleWheel = (e: React.WheelEvent) => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const delta = e.deltaY > 0 ? -0.08 : 0.08;
-      setZoom((z) => Math.min(1.8, Math.max(0.4, +(z + delta).toFixed(2))));
-    }
-  };
-
   return (
-    <div className="h-full flex flex-col bg-[var(--bg-primary)]">
+    <div data-mind-map className="h-full min-h-0 flex flex-col bg-[var(--bg-primary)]">
       {/* Toolbar */}
       <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/60 shrink-0 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
@@ -488,47 +434,18 @@ export const MindMapView: React.FC<MindMapViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1 text-[12px]">
-          <span className="text-[11px] text-[var(--text-muted)] mr-1.5 hidden md:inline">
-            드래그 이동 · 휠 확대/축소 · 노드 클릭 접기
-          </span>
-          <button
-            type="button"
-            onClick={fitToView}
-            className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            title="화면에 딱 맞게 보기"
-          >
-            <Maximize2 size={13} />
-            <span className="text-[11.5px]">맞춤</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.max(0.4, +(z - 0.12).toFixed(2)))}
-            className="p-1.5 rounded hover:bg-[var(--bg-hover)]"
-            title="축소"
-          >
-            <ZoomOut size={14} />
-          </button>
-          <span className="w-11 text-center font-medium tabular-nums">{Math.round(zoom * 100)}%</span>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.min(1.8, +(z + 0.12).toFixed(2)))}
-            className="p-1.5 rounded hover:bg-[var(--bg-hover)]"
-            title="확대"
-          >
-            <ZoomIn size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setCollapsedIds(new Set());
-              setTimeout(fitToView, 20);
-            }}
-            className="p-1.5 rounded hover:bg-[var(--bg-hover)]"
-            title="모두 펼치고 화면 맞춤"
-          >
-            <RotateCcw size={13} />
-          </button>
+        <div className="flex items-center rounded-lg border border-[var(--border-subtle)] p-0.5 bg-[var(--bg-primary)] text-xs">
+          {([
+            ['center', '중심형', Network],
+            ['right', '가로형', ListTree],
+            ['down', '세로형', Workflow],
+          ] as const).map(([mode, label, Icon]) => (
+            <button key={mode} type="button" aria-pressed={direction === mode}
+              className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 hover:bg-[var(--bg-hover)] aria-pressed:bg-blue-500/15 aria-pressed:text-blue-700 dark:aria-pressed:text-blue-300"
+              onClick={() => setDirection(mode)}>
+              <Icon size={14} />{label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -550,15 +467,8 @@ export const MindMapView: React.FC<MindMapViewProps> = ({
 
       {/* Interactive Dot-Grid Canvas */}
       <div
-        ref={canvasRef}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
-        onWheel={handleWheel}
-        className={`flex-1 overflow-hidden relative select-none ${
-          isPanning ? 'cursor-grabbing' : 'cursor-grab'
-        }`}
+        ref={camera.viewport}
+        className="flex-1 min-h-0 overflow-clip relative select-none cursor-grab touch-none overscroll-none"
         style={{
           backgroundImage: 'radial-gradient(var(--border-subtle) 1.2px, transparent 1.2px)',
           backgroundSize: '22px 22px',
@@ -593,91 +503,62 @@ export const MindMapView: React.FC<MindMapViewProps> = ({
             </button>
           </div>
         ) : (
-          <div
-            style={{
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-              transformOrigin: '0 0',
-              width: layout.width,
-              height: layout.height,
-            }}
-            className="relative"
-          >
-            {/* Smooth Cubic Bézier SVG Connectors */}
-            <svg
-              width={layout.width}
-              height={layout.height}
-              className="absolute inset-0 pointer-events-none overflow-visible"
-            >
-              {layout.edges.map((e) => {
-                const dx = Math.max(36, (e.x2 - e.x1) * 0.52);
-                const d = `M ${e.x1} ${e.y1} C ${e.x1 + dx} ${e.y1}, ${e.x2 - dx} ${e.y2}, ${e.x2} ${e.y2}`;
-                return (
-                  <path
-                    key={e.id}
-                    d={d}
-                    fill="none"
-                    stroke={e.color}
-                    strokeWidth={2.2}
-                    strokeOpacity={0.68}
-                    strokeLinecap="round"
-                  />
-                );
+          <div ref={camera.scene} className="absolute left-0 top-0 origin-top-left will-change-transform">
+            <svg width="1" height="1" className="absolute left-0 top-0 pointer-events-none overflow-visible">
+              {layout.edges.map(e => {
+                const dx = direction === 'down' ? 0 : (e.x2 - e.x1) / 2;
+                const dy = direction === 'down' ? (e.y2 - e.y1) / 2 : 0;
+                return <path key={e.id} className="map-link"
+                  d={`M${e.x1} ${e.y1} C${e.x1 + dx} ${e.y1 + dy}, ${e.x2 - dx} ${e.y2 - dy}, ${e.x2} ${e.y2}`}
+                  fill="none" stroke={e.color} strokeWidth={2.4} strokeOpacity={0.72} />;
               })}
             </svg>
-
-            {/* Mind Map Nodes */}
-            {layout.nodes.map((item) => {
-              const isRoot = item.node.level === 0;
-              const isBranch = item.node.level === 1;
-              const pal = PALETTE[item.colorIdx % PALETTE.length];
+            {layout.nodes.map(({ node, x, y, width, height, colorIdx, childCount, collapsed }) => {
+              const pal = PALETTE[colorIdx % PALETTE.length];
+              const root = node.level === 0;
               return (
-                <button
-                  key={item.node.id}
-                  type="button"
-                  onClick={() => item.childCount > 0 && toggleCollapse(item.node.id)}
-                  style={{
-                    left: item.x,
-                    top: item.y,
-                    width: item.width,
-                    height: item.height,
-                    ...(isRoot
-                      ? {}
-                      : isBranch
-                      ? {
-                          backgroundColor: pal.bg,
-                          borderColor: pal.border,
-                        }
-                      : {
-                          borderColor: pal.border,
-                        }),
-                  }}
-                  className={`absolute flex items-center justify-between gap-2 px-3.5 rounded-xl border text-left transition-all ${
-                    isRoot
-                      ? 'bg-gradient-to-r from-indigo-600 to-blue-600 border-indigo-400 text-white font-bold text-[13.5px] shadow-lg shadow-indigo-500/20'
-                      : isBranch
-                      ? 'font-semibold text-[12.5px] text-[var(--text-primary)] shadow-sm hover:shadow-md backdrop-blur-sm'
-                      : 'bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)] shadow-sm hover:shadow-md'
-                  } ${item.childCount > 0 ? 'cursor-pointer' : 'cursor-default'}`}
-                  title={item.node.label}
-                >
-                  <span className="line-clamp-2 leading-snug flex-1">{item.node.label}</span>
-                  {item.childCount > 0 && (
-                    <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded-full shrink-0 font-semibold ${
-                        isRoot
-                          ? 'bg-white/20 text-white'
-                          : 'bg-[var(--bg-primary)]/90 text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {item.collapsed ? `+${item.childCount}` : '−'}
-                    </span>
+                <div key={node.id} className={`map-node absolute left-0 top-0 flex items-center rounded-xl border shadow-sm hover:shadow-md ${
+                  root ? 'bg-indigo-600 text-white font-bold text-[16px]' :
+                  node.level === 1 ? 'font-semibold text-[14px]' : 'bg-[var(--bg-elevated)] text-[13px] font-medium'
+                }`} style={{
+                  transform: `translate(${x}px, ${y}px)`, width, height,
+                  borderColor: root ? 'transparent' : pal.border,
+                  backgroundColor: node.level === 1 ? `color-mix(in srgb, ${pal.stroke} 11%, var(--bg-elevated))` : undefined,
+                }}>
+                  <button type="button" className="flex-1 min-w-0 h-full px-3 rounded-xl break-all leading-[1.4] hover:bg-black/5"
+                    onClick={() => camera.focus({ x: x + width / 2, y: y + height / 2 })}
+                    title={node.label + ' · 가운데로 확대'}>{node.label}</button>
+                  {childCount > 0 && (
+                    <button type="button" aria-expanded={!collapsed}
+                      aria-label={node.label + (collapsed ? ' 펼치기' : ' 접기')}
+                      title={collapsed ? `하위 항목 ${childCount}개 펼치기` : '하위 항목 접기'}
+                      className={`mr-2 grid h-6 min-w-6 place-items-center rounded-full text-xs font-semibold ${
+                        root ? 'bg-white/20 hover:bg-white/30' : 'bg-[var(--bg-hover)] hover:bg-[var(--bg-active)]'}`}
+                      onClick={() => toggleCollapse(node.id)}>
+                      {collapsed ? '+' + childCount : <Minus size={14} />}
+                    </button>
                   )}
-                </button>
+                </div>
               );
             })}
           </div>
         )}
       </div>
+      {layout && (
+        <div className="shrink-0 flex items-center justify-between flex-wrap gap-1 px-3 py-2 border-t border-[var(--border-subtle)] text-xs">
+          <span className="text-[var(--text-muted)]">핀치로 확대 · 드래그로 이동 · 주제 클릭으로 집중</span>
+          <div className="flex items-center gap-1">
+            <button title="모두 펼치고 화면 맞춤" className="p-2 rounded-lg hover:bg-[var(--bg-hover)]"
+              onClick={() => collapsedIds.size ? setCollapsedIds(new Set()) : camera.fit()}><RotateCcw size={15} /></button>
+            <button title="축소" className="p-2 rounded-lg hover:bg-[var(--bg-hover)]" onClick={() => camera.zoom(0.8)}><ZoomOut size={16} /></button>
+            <button ref={camera.percent} title="100%로 보기" className="w-12 font-medium tabular-nums" onClick={camera.reset} />
+            <button title="확대" className="p-2 rounded-lg hover:bg-[var(--bg-hover)]" onClick={() => camera.zoom(1.25)}><ZoomIn size={16} /></button>
+            <button className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg hover:bg-[var(--bg-hover)]" onClick={() => camera.fit()}>
+              <Maximize2 size={14} />전체 보기
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -439,3 +439,25 @@ html[data-reduce-motion='true'] *::after {
   #folio-print th { background: #eef1f5; }
   #folio-print :is(tr,figure) { break-inside: avoid; }
 }
+
+@keyframes map-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .map-node, .map-link { animation: map-appear 200ms ease-out; }
+  .map-node { transition: transform 300ms cubic-bezier(.22, 1, .36, 1), box-shadow 160ms; }
+  .map-link { transition: d 300ms cubic-bezier(.22, 1, .36, 1); }
+}
+
+.folio-topbar { container-type: inline-size; }
+@container (max-width: 790px) {
+  .folio-actions > button > span, .folio-actions .folio-filename { display: none; }
+  .folio-actions { gap: 2px; }
+  .folio-actions > button { padding-inline: 5px; }
+}
+@container (max-width: 470px) {
+  .folio-topbar nav button { padding-inline: 3px; }
+  .folio-actions { gap: 1px; }
+  .folio-actions > button { padding-inline: 3px; }
+}

@@ -1119,6 +1119,10 @@ export const App: React.FC = () => {
     const onWheel = (e: WheelEvent) => {
       if (e.defaultPrevented) return;
       if (e.metaKey || e.ctrlKey) {
+        if (e.target instanceof Element && e.target.closest('[data-mind-map]')) {
+          e.preventDefault();
+          return;
+        }
         e.preventDefault();
         const delta = e.deltaY > 0 ? -0.05 : 0.05;
         setUiFontScale((s) => Math.min(1.4, Math.max(0.8, +(s + delta).toFixed(2))));
@@ -1510,6 +1514,7 @@ export const App: React.FC = () => {
           width: sidebarOpen && !focusMode ? sidebarWidth : 0,
           opacity: sidebarOpen && !focusMode ? 1 : 0,
         }}
+        inert={!sidebarOpen || focusMode}
         className="folio-sidebar-shell shrink-0 h-full overflow-hidden"
       >
         <Sidebar
@@ -1579,6 +1584,18 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        {focusMode && (
+          <header className="app-drag flex h-11 shrink-0 items-center justify-end px-3">
+            <button
+              type="button"
+              onClick={() => setFocusMode(false)}
+              className="app-no-drag flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Minimize2 size={13} />
+              집중 모드 해제
+            </button>
+          </header>
+        )}
         {cloudHydration && !hydrationBannerDismissed && (cloudHydration.active || cloudHydration.failed > 0) && (
           <div
             className={`flex items-center justify-between gap-3 px-4 py-2 text-white text-[12.5px] shrink-0 ${
@@ -1658,7 +1675,7 @@ export const App: React.FC = () => {
             </div>
           </div>
         )}
-        {!focusMode ? (
+        {!focusMode && (
           <TopBar
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -1707,15 +1724,6 @@ export const App: React.FC = () => {
             onOpenInFinder={() => storage.openInFinder(activePage?.filePath)}
             onTrashPage={() => activePage && handleTrashPage(activePage)}
           />
-        ) : (
-          <button
-            type="button"
-            onClick={() => setFocusMode(false)}
-            className="fixed top-3 right-4 z-50 px-3 py-1.5 rounded-full bg-[var(--bg-elevated)]/90 border border-[var(--border-subtle)] shadow-lg text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1.5"
-          >
-            <Minimize2 size={13} />
-            집중 모드 해제
-          </button>
         )}
 
         {/* Multi-Tab Bar (shown when 2+ tabs are open) */}

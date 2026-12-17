@@ -82,6 +82,8 @@ jobs:
             --ignore="^/(src|release|release-pkg|release-dmg|release-installer|\.git|\.github)"
           mkdir -p release-dmg/staging
           cp -R "release-pkg/Folio-darwin-arm64/Folio.app" release-dmg/staging/
+          codesign --force --deep --sign - release-dmg/staging/Folio.app
+          codesign --verify --deep --strict release-dmg/staging/Folio.app
           ln -s /Applications release-dmg/staging/Applications
           cp LICENSE release-dmg/staging/LICENSE.txt
           hdiutil create -volname "Folio $VER" -srcfolder release-dmg/staging -ov -format UDZO "release-dmg/Folio-$VER-arm64.dmg"

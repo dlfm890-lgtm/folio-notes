@@ -130,12 +130,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [page?.content]);
   return (
     <header
-      className={`app-drag relative z-30 h-11 shrink-0 flex items-center justify-between px-3 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 backdrop-blur-sm select-none ${
-        sidebarOpen || window.folio?.platform === 'win32' ? '' : 'pl-[78px]'
-      }`}
+      className="folio-topbar app-drag relative z-30 flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 backdrop-blur-sm select-none"
     >
       {/* Left: Sidebar toggle + Breadcrumbs */}
-      <div className="app-no-drag flex items-center gap-1 min-w-0">
+      <div
+        className="app-no-drag flex w-max max-w-full shrink-0 items-center gap-1 min-h-9"
+        style={{ paddingLeft: !sidebarOpen && window.folio?.platform === 'darwin' ? Math.ceil(84 / uiFontScale) - 12 : 0 }}
+      >
         <button
           type="button"
           onClick={onToggleSidebar}
@@ -170,27 +171,37 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         {breadcrumbs.length > 0 && (
-          <nav className="flex items-center gap-0.5 text-[13px] min-w-0 overflow-hidden ml-1">
+          <nav
+            aria-label="현재 노트 경로"
+            title={[page?.folder, ...breadcrumbs.map(p => p.title || '제목 없음')].filter(Boolean).join(' / ')}
+            className="flex min-w-0 flex-wrap items-center gap-0.5 text-[13px] max-h-24 overflow-y-auto ml-1"
+          >
+            {page?.folder && (
+              <span className="min-w-0 text-[var(--text-muted)] [overflow-wrap:anywhere]">
+                {page.folder} /
+              </span>
+            )}
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1;
               return (
-                <React.Fragment key={crumb.id}>
+                <span key={crumb.id} className="inline-flex shrink-0 max-w-full items-center gap-0.5">
                   {idx > 0 && (
                     <ChevronRight size={13} className="text-[var(--text-muted)] shrink-0" />
                   )}
                   <button
                     type="button"
+                    aria-current={isLast ? 'page' : undefined}
                     onClick={() => onSelectPage(crumb.id)}
-                    className={`flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)] truncate max-w-[180px] ${
+                    className={`flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover)] min-w-0 max-w-full text-left ${
                       isLast
                         ? 'text-[var(--text-primary)] font-medium'
                         : 'text-[var(--text-muted)]'
                     }`}
                   >
-                    {crumb.icon && <span className="text-[13px]">{crumb.icon}</span>}
-                    <span className="truncate">{crumb.title || '제목 없음'}</span>
+                    {crumb.icon && <span className="shrink-0 text-[13px]">{crumb.icon}</span>}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{crumb.title || '제목 없음'}</span>
                   </button>
-                </React.Fragment>
+                </span>
               );
             })}
           </nav>
@@ -199,14 +210,16 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Right: Save indicator + Actions */}
       {page && (
-        <div className="app-no-drag flex items-center gap-1 shrink-0">
-          <span className="text-[11.5px] text-[var(--text-muted)] mr-1.5 flex items-center gap-1">
+        <div className="folio-actions app-no-drag ml-auto flex shrink-0 flex-wrap max-w-full items-center gap-1">
+          <span title={page.fileName} className="text-[11.5px] text-[var(--text-muted)] mr-1.5 flex items-center gap-1">
             {saveStatus === 'failed' ? '저장 실패' : saveStatus === 'saving' ? (
               '저장 중...'
             ) : (
               <>
-                <Check size={12} className="text-emerald-500" />
-                <span>{page.fileName || '저장됨'}</span>
+                <Check size={12} aria-label="저장됨" className="text-emerald-500" />
+                {breadcrumbs.length < 2 && (
+                  <span className="folio-filename max-w-[120px] truncate">{page.fileName || '저장됨'}</span>
+                )}
               </>
             )}
           </span>
