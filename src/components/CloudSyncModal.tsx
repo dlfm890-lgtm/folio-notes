@@ -291,7 +291,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               ) : (
                 <AlertCircle size={15} className="mt-0.5 shrink-0" />
               )}
-              <span role="status" className="max-h-40 overflow-auto break-all">{message.text}</span>
+              <span role="status" className="min-w-0 max-h-40 overflow-auto whitespace-pre-line break-words">{message.text}</span>
             </div>
           )}
 

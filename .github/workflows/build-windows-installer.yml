@@ -19,6 +19,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -30,6 +33,9 @@ jobs:
         run: |
           npm install --global npm@11.6.2
           npm ci
+
+      - name: Run regression tests
+        run: npm test
 
       - name: Build Windows NSIS Setup Installer (.exe) & Portable (.zip)
         shell: pwsh
@@ -43,19 +49,26 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          $tag = "${{ github.event.inputs.tag }}"
-          if (-not $tag) { $tag = "${{ github.ref_name }}" }
-          $exe = Get-ChildItem -Path "release-installer" -Filter "Folio-Setup-*.exe" | Select-Object -First 1
-          $zip = Get-ChildItem -Path "release-installer" -Filter "Folio-*-win-x64.zip" | Select-Object -First 1
-          if ($exe) { gh release upload $tag $exe.FullName --clobber }
-          if ($zip) { gh release upload $tag $zip.FullName --clobber }
+          $ver = (Get-Content package.json | ConvertFrom-Json).version
+          if ($env:RELEASE_TAG -cne "v$ver") { throw "Release tag must match package.json" }
+          $exe = "release-installer/Folio-Setup-${ver}-x64.exe"
+          $zip = "release-installer/Folio-${ver}-win-x64.zip"
+          if (!(Test-Path $exe -PathType Leaf) -or !(Test-Path $zip -PathType Leaf)) {
+            throw "Windows installer or portable ZIP is missing"
+          }
+          gh release upload $env:RELEASE_TAG $exe $zip --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   build-mac:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -67,6 +80,9 @@ jobs:
         run: |
           npm install --global npm@11.6.2
           npm ci
+
+      - name: Run regression tests
+        run: npm test
 
       - name: Build macOS Apple Silicon DMG
         run: |
@@ -91,8 +107,10 @@ jobs:
       - name: Upload macOS DMG to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
-          DMG=$(ls release-dmg/Folio-*-arm64.dmg | head -n 1)
-          gh release upload "$TAG" "$DMG" --clobber
+          VER=$(node -p "require('./package.json').version")
+          test "$RELEASE_TAG" = "v$VER"
+          DMG="release-dmg/Folio-$VER-arm64.dmg"
+          test -s "$DMG"
+          gh release upload "$RELEASE_TAG" "$DMG" --clobber

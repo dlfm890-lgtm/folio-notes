@@ -54,6 +54,7 @@ const {
   readFileAtGitCommit,
 } = require('./modules/gitHistory.cjs');
 const { syncVaultGitSafely } = require('./modules/gitSync.cjs');
+const { runVaultMutation } = require('./modules/vaultMutationQueue.cjs');
 const { deleteFolderToTrashAtomically } = require('./modules/folderTrash.cjs');
 const {
   MAX_PDF_SCAN_FILE_BYTES,
@@ -69,6 +70,9 @@ const {
 } = require('./modules/vaultLoader.cjs');
 
 const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production' && !!process.env.VITE_DEV_SERVER_URL;
+const rendererFile = path.join(__dirname, '../dist/index.html');
+const rendererUrl = pathToFileURL(rendererFile).href;
+const devRendererUrl = isDev ? new URL(process.env.VITE_DEV_SERVER_URL) : null;
 
 let mainWindow = null;
 let vaultWatcher = null;
@@ -1696,6 +1700,27 @@ async function transcribeWithOpenAI({ base64Audio, mimeType, language, mode }) {
   return { text: (data.text || '').trim(), engine: 'gpt-4o-mini-transcribe' };
 }
 
+function isTrustedRendererUrl(value) {
+  try {
+    const url = new URL(value);
+    if (devRendererUrl) return url.origin === devRendererUrl.origin;
+    url.hash = '';
+    return url.href === rendererUrl;
+  } catch {
+    return false;
+  }
+}
+
+function handleRendererRequest(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    const frame = event.senderFrame;
+    if (event.sender !== mainWindow?.webContents || !frame || frame.parent || !isTrustedRendererUrl(frame.url)) {
+      throw new Error('Folio 기본 화면에서만 요청할 수 있습니다.');
+    }
+    return handler(event, ...args);
+  });
+}
+
 function createWindow() {
   const isDark =
     DARK_THEME_IDS.has(config.theme) ||
@@ -1754,7 +1779,7 @@ function createWindow() {
   if (isDev) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
-    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+    mainWindow.loadFile(rendererFile);
   }
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -1766,8 +1791,7 @@ function createWindow() {
 
   // Prevent top-level navigation hijacking inside Electron BrowserWindow
   mainWindow.webContents.on('will-navigate', (event, navUrl) => {
-    const allowedDev = isDev && process.env.VITE_DEV_SERVER_URL && navUrl.startsWith(process.env.VITE_DEV_SERVER_URL);
-    if (allowedDev) return;
+    if (isTrustedRendererUrl(navUrl)) return;
     event.preventDefault();
     if (navUrl.startsWith('http://') || navUrl.startsWith('https://')) {
       shell.openExternal(navUrl);
@@ -1814,16 +1838,19 @@ app.whenReady().then(() => {
   }
 
   // Allow microphone permission for voice dictation inside Electron
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-    if (permission === 'media' || permission === 'audioCapture' || permission === 'microphone') {
-      if (process.platform === 'darwin' && systemPreferences.askForMediaAccess) {
-        systemPreferences.askForMediaAccess('microphone').then((granted) => callback(granted));
-        return;
-      }
-      callback(true);
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const microphone = permission === 'audioCapture' || permission === 'microphone' ||
+      (permission === 'media' && details.mediaTypes?.length > 0 && details.mediaTypes.every(type => type === 'audio'));
+    if (!microphone || contents !== mainWindow?.webContents ||
+        !details.isMainFrame || !isTrustedRendererUrl(details.requestingUrl)) {
+      callback(false);
       return;
     }
-    callback(false);
+    if (process.platform === 'darwin' && systemPreferences.askForMediaAccess) {
+      systemPreferences.askForMediaAccess('microphone').then(callback, () => callback(false));
+      return;
+    }
+    callback(true);
   });
 
   // Serve local vault assets (images & audio) with full HTTP Range (206) support for <audio> playback
@@ -1977,7 +2004,7 @@ app.on('window-all-closed', () => {
 
 // ================= VAULT IPC HANDLERS =================
 
-ipcMain.handle('vault:getInfo', () => {
+handleRendererRequest('vault:getInfo', () => {
   return {
     vaultPath: config.vaultPath,
     vaultName: path.basename(config.vaultPath),
@@ -1987,7 +2014,7 @@ ipcMain.handle('vault:getInfo', () => {
   };
 });
 
-ipcMain.handle('vault:chooseFolder', async () => {
+handleRendererRequest('vault:chooseFolder', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: '마크다운 보관함(Vault) / 클라우드 동기화 폴더 선택',
     defaultPath: config.vaultPath,
@@ -2013,7 +2040,7 @@ ipcMain.handle('vault:chooseFolder', async () => {
   };
 });
 
-ipcMain.handle('vault:openInFinder', async (_e, filePath) => {
+handleRendererRequest('vault:openInFinder', async (_e, filePath) => {
   if (filePath && isPathInsideVault(filePath, config.vaultPath) && fs.existsSync(filePath)) {
     shell.showItemInFolder(path.resolve(filePath));
   } else {
@@ -2022,11 +2049,11 @@ ipcMain.handle('vault:openInFinder', async (_e, filePath) => {
   return true;
 });
 
-ipcMain.handle('vault:listPages', async () => listAllPagesAsync());
+handleRendererRequest('vault:listPages', async () => listAllPagesAsync());
 
-ipcMain.handle('vault:getCloudHydrationStatus', () => cloudHydrationManager.getStatus());
+handleRendererRequest('vault:getCloudHydrationStatus', () => cloudHydrationManager.getStatus());
 
-ipcMain.handle('vault:retryCloudHydration', async () => {
+handleRendererRequest('vault:retryCloudHydration', async () => {
   const retried = cloudHydrationManager.retryFailed();
   if (!retried) {
     await listAllPagesAsync();
@@ -2034,9 +2061,9 @@ ipcMain.handle('vault:retryCloudHydration', async () => {
   return cloudHydrationManager.getStatus();
 });
 
-ipcMain.handle('vault:listFolders', () => listAllFolders());
+handleRendererRequest('vault:listFolders', () => listAllFolders());
 
-ipcMain.handle('vault:createFolder', (_e, relativePath) => {
+handleRendererRequest('vault:createFolder', (_e, relativePath) => {
   const clean = normalizeRelativeFolder(relativePath);
   if (!clean) throw new Error('올바른 폴더 이름을 입력해 주세요.');
   const fullPath = path.join(config.vaultPath, clean);
@@ -2070,7 +2097,7 @@ function resolveExistingVaultSubpath(relativePath) {
   return curDir;
 }
 
-ipcMain.handle('vault:renameFolder', async (_e, { oldPath, newName }) => {
+handleRendererRequest('vault:renameFolder', async (_e, { oldPath, newName }) => {
   const cleanOld = normalizeRelativeFolder(oldPath);
   const cleanBase = sanitizeFilename(newName);
   if (!cleanOld || !cleanBase) throw new Error('올바른 폴더 이름을 입력해 주세요.');
@@ -2086,7 +2113,7 @@ ipcMain.handle('vault:renameFolder', async (_e, { oldPath, newName }) => {
   return { folders: await listAllFolders(), pages: await listAllPagesAsync() };
 });
 
-ipcMain.handle('vault:moveFolder', async (_e, { sourcePath, targetParentPath }) => {
+handleRendererRequest('vault:moveFolder', async (_e, { sourcePath, targetParentPath }) => {
   const cleanSrc = normalizeRelativeFolder(sourcePath);
   const cleanTargetParent = normalizeRelativeFolder(targetParentPath || '');
   if (!cleanSrc) throw new Error('이동할 폴더 경로가 올바르지 않습니다.');
@@ -2115,7 +2142,7 @@ ipcMain.handle('vault:moveFolder', async (_e, { sourcePath, targetParentPath }) 
   return { folders: await listAllFolders(), pages: await listAllPagesAsync() };
 });
 
-ipcMain.handle('vault:deleteFolder', async (_e, relativePath) => {
+handleRendererRequest('vault:deleteFolder', async (_e, relativePath) => {
   const fullPath = resolveExistingVaultSubpath(relativePath);
   if (!fullPath || !fs.existsSync(fullPath)) {
     throw new Error('삭제할 폴더를 찾을 수 없습니다.');
@@ -2143,7 +2170,7 @@ ipcMain.handle('vault:deleteFolder', async (_e, relativePath) => {
   return { folders: await listAllFolders(), pages: await listAllPagesAsync() };
 });
 
-ipcMain.handle('vault:openFolderInExplorer', (_e, relativePath) => {
+handleRendererRequest('vault:openFolderInExplorer', (_e, relativePath) => {
   const target = relativePath ? resolveExistingVaultSubpath(relativePath) : config.vaultPath;
   if (target && fs.existsSync(target)) {
     shell.openPath(target);
@@ -2152,9 +2179,9 @@ ipcMain.handle('vault:openFolderInExplorer', (_e, relativePath) => {
   return false;
 });
 
-ipcMain.handle('vault:savePage', (_e, page) => savePageToDisk(page));
+handleRendererRequest('vault:savePage', (_e, page) => savePageToDisk(page));
 
-ipcMain.handle('vault:deletePagePermanently', async (_e, pageId) => {
+handleRendererRequest('vault:deletePagePermanently', async (_e, pageId) => {
   const vaultPath = config.vaultPath;
   // Strictly search ONLY inside .trash/ so an ID collision can NEVER delete an active vault note!
   const trashDir = path.join(vaultPath, '.trash');
@@ -2170,7 +2197,7 @@ ipcMain.handle('vault:deletePagePermanently', async (_e, pageId) => {
   return false;
 });
 
-ipcMain.handle('vault:saveImageBuffer', (_e, { base64, ext, originalName }) => {
+handleRendererRequest('vault:saveImageBuffer', (_e, { base64, ext, originalName }) => {
   ensureVaultStructure(config.vaultPath);
   const safeExt = (ext || 'png').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png';
   const base = sanitizeFilename((originalName || 'image').replace(/\.[^.]+$/, '')).slice(0, 32);
@@ -2185,7 +2212,7 @@ ipcMain.handle('vault:saveImageBuffer', (_e, { base64, ext, originalName }) => {
   };
 });
 
-ipcMain.handle('vault:saveAudioBuffer', async (_e, { base64, ext, label }) => {
+handleRendererRequest('vault:saveAudioBuffer', async (_e, { base64, ext, label }) => {
   ensureVaultStructure(config.vaultPath);
   const safeExt = (ext || 'wav').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'wav';
   const base = sanitizeFilename(label || 'voice').slice(0, 32);
@@ -2200,7 +2227,7 @@ ipcMain.handle('vault:saveAudioBuffer', async (_e, { base64, ext, label }) => {
   };
 });
 
-ipcMain.handle('vault:pickImage', async () => {
+handleRendererRequest('vault:pickImage', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: '이미지 선택',
     properties: ['openFile'],
@@ -2221,7 +2248,7 @@ ipcMain.handle('vault:pickImage', async () => {
   };
 });
 
-ipcMain.handle('vault:importMarkdown', async () => {
+handleRendererRequest('vault:importMarkdown', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: '마크다운(.md) 파일 불러오기',
     properties: ['openFile', 'multiSelections'],
@@ -2269,7 +2296,7 @@ ipcMain.handle('vault:importMarkdown', async () => {
   return imported;
 });
 
-ipcMain.handle('vault:exportMarkdown', async (_e, { page, includeFrontmatter }) => {
+handleRendererRequest('vault:exportMarkdown', async (_e, { page, includeFrontmatter }) => {
   const defaultFile = `${sanitizeFilename(page.title || '제목 없음')}.md`;
   const result = await dialog.showSaveDialog(mainWindow, {
     title: '마크다운(.md) 파일로 내보내기',
@@ -2288,7 +2315,7 @@ ipcMain.handle('vault:exportMarkdown', async (_e, { page, includeFrontmatter }) 
   return result.filePath;
 });
 
-ipcMain.handle('app:setTheme', (_e, theme) => {
+handleRendererRequest('app:setTheme', (_e, theme) => {
   config.theme = theme;
   if (theme === 'system') {
     nativeTheme.themeSource = 'system';
@@ -2301,7 +2328,7 @@ ipcMain.handle('app:setTheme', (_e, theme) => {
 
 // ================= AI & DICTATION IPC HANDLERS =================
 
-ipcMain.handle('ai:getSettings', () => {
+handleRendererRequest('ai:getSettings', () => {
   const codexPath = findBinary('codex');
   const geminiCliPath = findBinary('gemini');
   const claudePath = findBinary('claude');
@@ -2323,7 +2350,7 @@ ipcMain.handle('ai:getSettings', () => {
   };
 });
 
-ipcMain.handle('ai:saveSettings', (_e, nextAI) => {
+handleRendererRequest('ai:saveSettings', (_e, nextAI) => {
   config.ai = mergeIncomingAISettings(config.ai, nextAI, DEFAULT_AI_CONFIG);
   saveConfig();
   return {
@@ -2339,7 +2366,7 @@ ipcMain.handle('ai:saveSettings', (_e, nextAI) => {
   };
 });
 
-ipcMain.handle('ai:run', async (_e, payload) => {
+handleRendererRequest('ai:run', async (_e, payload) => {
   const { provider, prompt, context, pageTitle, model } = payload || {};
   if (!prompt || !String(prompt).trim()) {
     throw new Error('프롬프트를 입력해 주세요.');
@@ -2361,7 +2388,7 @@ ipcMain.handle('ai:run', async (_e, payload) => {
   return runGeminiAI({ prompt, context, pageTitle, model });
 });
 
-ipcMain.handle('ai:transcribe', async (_e, payload) => {
+handleRendererRequest('ai:transcribe', async (_e, payload) => {
   const { base64Audio, mimeType, language, engine, cleanup, previousText, mode, contextTitle } =
     payload || {};
   const chosenEngine = engine || config.ai?.dictationEngine || 'gemini';
@@ -2380,7 +2407,7 @@ ipcMain.handle('ai:transcribe', async (_e, payload) => {
   });
 });
 
-ipcMain.handle('ai:test', async (_e, payload) => {
+handleRendererRequest('ai:test', async (_e, payload) => {
   const { provider, tempSettings } = payload || {};
   // Isolated snapshot: NEVER mutate global config.ai during async network calls!
   const testAICfg = tempSettings
@@ -2422,7 +2449,7 @@ ipcMain.handle('ai:test', async (_e, payload) => {
   };
 });
 
-ipcMain.handle('app:openExternal', async (_e, url) => {
+handleRendererRequest('app:openExternal', async (_e, url) => {
   if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
     await shell.openExternal(url);
     return true;
@@ -2430,12 +2457,12 @@ ipcMain.handle('app:openExternal', async (_e, url) => {
   return false;
 });
 
-ipcMain.handle('app:copyText', (_e, text) => {
+handleRendererRequest('app:copyText', (_e, text) => {
   clipboard.writeText(String(text ?? ''));
   return true;
 });
 
-ipcMain.handle('app:setWindowPreset', (_e, preset) => {
+handleRendererRequest('app:setWindowPreset', (_e, preset) => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (preset === 'maximize') {
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
@@ -2456,16 +2483,16 @@ ipcMain.handle('app:setWindowPreset', (_e, preset) => {
 
 // ================= CLOUD, HISTORY & PDF IPC HANDLERS =================
 
-ipcMain.handle('cloud:getStatus', () => detectCloudDrives());
+handleRendererRequest('cloud:getStatus', () => detectCloudDrives());
 
-ipcMain.handle('cloud:setFolderName', (_e, folderName) => {
+handleRendererRequest('cloud:setFolderName', (_e, folderName) => {
   const clean = sanitizeFilename(folderName || 'FolioVault') || 'FolioVault';
   config.cloud = { ...(config.cloud || {}), vaultFolderName: clean };
   saveConfig();
   return detectCloudDrives();
 });
 
-ipcMain.handle('cloud:connectDrive', async (_e, { targetPath, copyExisting = true }) => {
+handleRendererRequest('cloud:connectDrive', async (_e, { targetPath, copyExisting = true }) => {
   if (!targetPath) throw new Error('대상 폴더 경로가 올바르지 않습니다.');
   const prevPath = config.vaultPath;
   fs.mkdirSync(targetPath, { recursive: true });
@@ -2505,8 +2532,13 @@ ipcMain.handle('cloud:connectDrive', async (_e, { targetPath, copyExisting = tru
   };
 });
 
-ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl, mode = 'sync' }) => {
+handleRendererRequest('cloud:syncGit', async (_e, { remoteUrl, mode = 'sync' }) => {
   const cwd = config.vaultPath;
+  return runVaultMutation(cwd, () => syncGitVault(cwd, remoteUrl, mode));
+});
+
+async function syncGitVault(cwd, remoteUrl, mode) {
+  if (config.vaultPath !== cwd) throw new Error('동기화를 기다리는 동안 보관함이 변경되었습니다.');
   const trimmedUrl = (remoteUrl ?? config.cloud?.gitRemote ?? '').trim();
   if (trimmedUrl) {
     config.cloud = { ...(config.cloud || {}), gitRemote: trimmedUrl };
@@ -2536,9 +2568,9 @@ ipcMain.handle('cloud:syncGit', async (_e, { remoteUrl, mode = 'sync' }) => {
     pages: await listAllPagesAsync(),
     folders: await listAllFolders(),
   };
-});
+}
 
-ipcMain.handle('vault:reload', async () => {
+handleRendererRequest('vault:reload', async () => {
   const isIcloud =
     (config.vaultPath || '').toLowerCase().includes('com~apple~clouddocs') ||
     countICloudStubs(config.vaultPath) > 0;
@@ -2553,7 +2585,7 @@ ipcMain.handle('vault:reload', async () => {
   };
 });
 
-ipcMain.handle('history:list', (_e, pageId) => {
+handleRendererRequest('history:list', (_e, pageId) => {
   const histDir = path.join(config.vaultPath, '.history', pageId);
   if (!fs.existsSync(histDir)) return [];
   return fs
@@ -2575,24 +2607,24 @@ ipcMain.handle('history:list', (_e, pageId) => {
     });
 });
 
-ipcMain.handle('history:saveNow', (_e, page) => {
+handleRendererRequest('history:saveNow', (_e, page) => {
   savePageSnapshot(page, true);
   return true;
 });
 
-ipcMain.handle('history:listGit', async (_e, pageId) => {
+handleRendererRequest('history:listGit', async (_e, pageId) => {
   const vaultPath = config.vaultPath;
   const filePath = await findFileById(pageId, { vaultPath });
   return listGitCommitsForFile(vaultPath, filePath);
 });
 
-ipcMain.handle('history:readGitCommit', async (_e, { pageId, commitHash }) => {
+handleRendererRequest('history:readGitCommit', async (_e, { pageId, commitHash }) => {
   const vaultPath = config.vaultPath;
   const filePath = await findFileById(pageId, { vaultPath });
   return readFileAtGitCommit(vaultPath, filePath, commitHash);
 });
 
-ipcMain.handle('vault:exportPDF', async (_e, { title }) => {
+handleRendererRequest('vault:exportPDF', async (_e, { title }) => {
   const safeName = sanitizeFilename(title || '제목 없음');
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'PDF로 내보내기',
@@ -2638,7 +2670,7 @@ function compareSemver(a, b) {
 
 let lastNotifiedUpdateVersion = '';
 
-ipcMain.handle('app:checkUpdate', async () => {
+handleRendererRequest('app:checkUpdate', async () => {
   const currentVersion = app.getVersion();
   try {
     const controller = new AbortController();
@@ -3345,9 +3377,9 @@ function stopAgentBridgeServer() {
   }
 }
 
-ipcMain.handle('bridge:getStatus', () => getAgentBridgeStatusPayload());
+handleRendererRequest('bridge:getStatus', () => getAgentBridgeStatusPayload());
 
-ipcMain.handle('bridge:setEnabled', async (_e, enabled) => {
+handleRendererRequest('bridge:setEnabled', async (_e, enabled) => {
   config.bridge = {
     ...(config.bridge || {}),
     enabled: Boolean(enabled),
@@ -3364,7 +3396,7 @@ ipcMain.handle('bridge:setEnabled', async (_e, enabled) => {
   return getAgentBridgeStatusPayload();
 });
 
-ipcMain.handle('schedule:exportICS', async () => {
+handleRendererRequest('schedule:exportICS', async () => {
   const items = await getScheduledItems({ includeDone: true });
   const ics = buildScheduleICS(items);
   const result = await dialog.showSaveDialog(mainWindow, {
@@ -3487,9 +3519,9 @@ async function ensureBridgeRunningForConnect() {
   return getAgentBridgeStatusPayload();
 }
 
-ipcMain.handle('bridge:getAgents', () => listExternalAgentsStatus());
+handleRendererRequest('bridge:getAgents', () => listExternalAgentsStatus());
 
-ipcMain.handle('bridge:connectAgent', async (_e, { agentId }) => {
+handleRendererRequest('bridge:connectAgent', async (_e, { agentId }) => {
   const def = getExternalAgentDefs().find((d) => d.id === agentId);
   if (!def) throw new Error('지원하지 않는 에이전트입니다.');
   const bridgeStatus = await ensureBridgeRunningForConnect();
@@ -3501,7 +3533,7 @@ ipcMain.handle('bridge:connectAgent', async (_e, { agentId }) => {
   };
 });
 
-ipcMain.handle('bridge:disconnectAgent', (_e, { agentId }) => {
+handleRendererRequest('bridge:disconnectAgent', (_e, { agentId }) => {
   const def = getExternalAgentDefs().find((d) => d.id === agentId);
   if (!def) throw new Error('지원하지 않는 에이전트입니다.');
   disconnectAgentConfig(def);
@@ -3511,7 +3543,7 @@ ipcMain.handle('bridge:disconnectAgent', (_e, { agentId }) => {
   };
 });
 
-ipcMain.handle('bridge:connectAllDetected', async () => {
+handleRendererRequest('bridge:connectAllDetected', async () => {
   const bridgeStatus = await ensureBridgeRunningForConnect();
   const defs = getExternalAgentDefs();
   const connectedNames = [];
@@ -3528,7 +3560,7 @@ ipcMain.handle('bridge:connectAllDetected', async () => {
   };
 });
 
-ipcMain.handle('bridge:testConnection', async () => {
+handleRendererRequest('bridge:testConnection', async () => {
   const bridgeStatus = await ensureBridgeRunningForConnect();
   const res = await fetch(`${bridgeStatus.baseUrl}/api/schedule?includeDone=true`, {
     headers: { Authorization: `Bearer ${bridgeStatus.token}` },
@@ -3547,7 +3579,7 @@ ipcMain.handle('bridge:testConnection', async () => {
   };
 });
 
-ipcMain.handle('bridge:exportMcpFile', async () => {
+handleRendererRequest('bridge:exportMcpFile', async () => {
   const bridgeStatus = await ensureBridgeRunningForConnect();
   const mcpObj = {
     mcpServers: {
@@ -3579,7 +3611,7 @@ ipcMain.handle('bridge:exportMcpFile', async () => {
   return result.filePath;
 });
 
-ipcMain.handle('bridge:openShortcuts', async () => {
+handleRendererRequest('bridge:openShortcuts', async () => {
   if (process.platform === 'darwin') {
     await shell.openExternal('shortcuts://');
     return true;
@@ -3694,7 +3726,7 @@ async function polishImportedMarkdownWithAI({ rawMarkdown, ext, fileName }) {
   return output.join('\n\n');
 }
 
-ipcMain.handle('vault:importDocuments', async () => {
+handleRendererRequest('vault:importDocuments', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: '문서 가져오기 (.hwp · .hwpx · .docx · .pdf · .md)',
     properties: ['openFile', 'multiSelections'],
@@ -3702,14 +3734,19 @@ ipcMain.handle('vault:importDocuments', async () => {
       { name: '문서 파일', extensions: ['hwp', 'hwpx', ...(process.platform === 'darwin' ? ['doc'] : []), 'docx', 'pdf', 'md', 'markdown', 'txt'] },
     ],
   });
-  const pages = [];
-  const failures = [];
-  if (result.canceled || !result.filePaths.length) return { pages, failures };
+  if (result.canceled || !result.filePaths.length) return { pages: [], failures: [] };
 
   const vaultPath = config.vaultPath;
+  return runVaultMutation(vaultPath, () => importDocumentsIntoVault(vaultPath, result.filePaths));
+});
+
+async function importDocumentsIntoVault(vaultPath, filePaths) {
+  const pages = [];
+  const failures = [];
+  if (config.vaultPath !== vaultPath) throw new Error('가져오기를 기다리는 동안 보관함이 변경되었습니다.');
   ensureVaultStructure(vaultPath, true);
 
-  for (const srcPath of result.filePaths) {
+  for (const srcPath of filePaths) {
     const fileName = path.basename(srcPath);
     let copiedAssetPath;
     try {
@@ -3816,7 +3853,7 @@ ipcMain.handle('vault:importDocuments', async () => {
     }
   }
   return { pages, failures };
-});
+}
 
 function resolveAttachmentPath(relPath) {
   const raw = String(relPath);
@@ -3831,7 +3868,7 @@ function resolveAttachmentPath(relPath) {
   }
 }
 
-ipcMain.handle('vault:openAsset', async (_e, relPath) => {
+handleRendererRequest('vault:openAsset', async (_e, relPath) => {
   if (!relPath) return false;
   const fullPath = resolveAttachmentPath(relPath);
   if (!isPathInsideVault(fullPath, config.vaultPath)) return false;
@@ -3865,7 +3902,7 @@ ipcMain.handle('vault:openAsset', async (_e, relPath) => {
   return true;
 });
 
-ipcMain.handle('vault:aiRefineDocument', async (_e, payload) => {
+handleRendererRequest('vault:aiRefineDocument', async (_e, payload) => {
   const { relPath, currentContent, fileName } = payload || {};
   if (!relPath) throw new Error('첨부된 원본 파일 경로가 없습니다.');
   const fullPath = resolveAttachmentPath(relPath);

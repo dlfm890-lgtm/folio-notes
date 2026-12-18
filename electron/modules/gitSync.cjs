@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const debug = require('node:util').debuglog('folio-git-sync');
 const matter = require('gray-matter');
 
 const MAX_SAFE_GIT_FILE_BYTES = 45 * 1024 * 1024; // 45 MB (safe below GitHub 50MB warning / 100MB limit)
@@ -36,7 +37,7 @@ function execGitBuffer(args, cwd, envPath, gitBin = 'git', input) {
       args,
       {
         cwd,
-        env: { ...process.env, ...(envPath ? { PATH: envPath } : {}) },
+        env: { ...process.env, ...(envPath ? { PATH: envPath } : {}), LC_ALL: 'C' },
         timeout: 60000,
         maxBuffer: 64 * 1024 * 1024,
         encoding: 'buffer',
@@ -181,62 +182,104 @@ async function stageSafeVaultChanges(cwd, envPath) {
   }
 
   const tokens = rawBuf.toString('utf8').split('\0');
-  const candidatePaths = new Set();
-  const skippedLargeFiles = [];
-  const skippedSecurityFiles = [];
-  const skippedUnavailableFiles = [];
+  const candidates = new Map();
+  const skippedLargeFiles = new Set();
+  const skippedSecurityFiles = new Set();
+  const skippedUnavailableFiles = new Set();
 
   for (let i = 0; i < tokens.length; i++) {
     const entry = tokens[i];
-    if (!entry || entry.length < 4) continue;
+    if (entry.length < 4) continue;
     const xy = entry.slice(0, 2);
-    const relPath = entry.slice(3);
-    // In porcelain v1 -z, R (rename) or C (copy) has the source path in the next NUL token
-    let origPath = null;
-    if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
-      origPath = tokens[i + 1] || null;
-      i += 1;
+    candidates.set(entry.slice(3), { xy, removalAlreadyStaged: xy[0] === 'D' });
+    // Git lists destination first and source second for rename/copy in porcelain -z.
+    if (/[RC]/.test(xy)) {
+      const source = tokens[++i];
+      if (source && xy.includes('R') && !candidates.has(source)) {
+        candidates.set(source, { xy, removalAlreadyStaged: xy[0] === 'R' });
+      }
     }
+  }
 
-    for (const p of [relPath, origPath]) {
-      if (!p) continue;
-      const deleted = xy.includes('D') || (p === origPath && xy.includes('R'));
-      const reason = deleted && !fs.existsSync(path.join(cwd, p)) ? null : classifyForbiddenGitPath(p, cwd);
-      if (reason === 'system') continue;
-      if (reason === 'security') {
-        skippedSecurityFiles.push(path.basename(p));
+  async function filterStageable(paths) {
+    const existing = [];
+    const missing = [];
+    for (const relPath of paths) {
+      let stat;
+      try {
+        stat = await fs.promises.lstat(path.join(cwd, relPath));
+      } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') missing.push(relPath);
+        else {
+          debug('Cannot stat %j (status %j): %s', relPath, candidates.get(relPath).xy, error.code);
+          skippedUnavailableFiles.add(relPath);
+        }
         continue;
       }
-      const abs = path.join(cwd, p);
-      if (fs.existsSync(abs)) {
-        try {
-          const st = fs.lstatSync(abs);
-          if (st.isSymbolicLink()) {
-            skippedSecurityFiles.push(`${path.basename(p)} (심볼릭 링크)`);
-            continue;
-          }
-          if (st.isFile() && st.size > MAX_SAFE_GIT_FILE_BYTES) {
-            const mb = (st.size / 1048576).toFixed(1);
-            skippedLargeFiles.push(`${path.basename(p)} (${mb}MB)`);
-            continue;
-          }
-        } catch {
-          skippedUnavailableFiles.push(p);
-          continue;
+      const reason = classifyForbiddenGitPath(relPath, cwd);
+      if (reason === 'system') continue;
+      if (stat.isSymbolicLink()) {
+        skippedSecurityFiles.add(`${path.basename(relPath)} (심볼릭 링크)`);
+      } else if (reason === 'security') {
+        skippedSecurityFiles.add(path.basename(relPath));
+      } else if (!stat.isFile()) {
+        // A candidate may have been replaced with a directory. Never stage its unreviewed contents.
+        skippedUnavailableFiles.add(relPath);
+      } else if (stat.size > MAX_SAFE_GIT_FILE_BYTES) {
+        skippedLargeFiles.add(`${path.basename(relPath)} (${(stat.size / 1048576).toFixed(1)}MB)`);
+      } else {
+        existing.push(relPath);
+      }
+    }
+
+    if (missing.length) {
+      const index = await execGitBuffer(['--literal-pathspecs', 'ls-files', '--cached', '-z', '--', ...missing], cwd, envPath);
+      const tracked = new Set(index.toString('utf8').split('\0'));
+      for (const relPath of missing) {
+        if (tracked.has(relPath)) existing.push(relPath);
+        else if (!candidates.get(relPath).removalAlreadyStaged) {
+          debug('Skipping missing, untracked file %j (status %j)', relPath, candidates.get(relPath).xy);
+          skippedUnavailableFiles.add(relPath);
         }
       }
-      candidatePaths.add(p);
+    }
+    return existing;
+  }
+
+  async function stageBatch(paths, retried = false) {
+    const ready = await filterStageable(paths);
+    if (ready.length === 0) return 0;
+    try {
+      await execGitBuffer(['--literal-pathspecs', 'add', '--', ...ready], cwd, envPath);
+      return ready.length;
+    } catch (error) {
+      if (!/^fatal: pathspec [\s\S]* did not match any files$/m.test(error.message)) throw error;
+      debug('Git add failed: %s', error.message);
+      // Recheck the worktree and index. If another path changes during the
+      // retry, split the batch so a single bad path cannot block the others.
+      if (!retried) return stageBatch(ready, true);
+      if (ready.length === 1) {
+        skippedUnavailableFiles.add(ready[0]);
+        return 0;
+      }
+      const middle = Math.floor(ready.length / 2);
+      const first = await stageBatch(ready.slice(0, middle), true);
+      return first + await stageBatch(ready.slice(middle), true);
     }
   }
 
-  const pathsToStage = Array.from(candidatePaths);
-  const BATCH_SIZE = 50;
-  for (let i = 0; i < pathsToStage.length; i += BATCH_SIZE) {
-    const slice = pathsToStage.slice(i, i + BATCH_SIZE);
-    await execGitBuffer(['--literal-pathspecs', 'add', '--', ...slice], cwd, envPath);
+  let stagedCount = 0;
+  const paths = [...candidates.keys()];
+  const batchSize = 50;
+  for (let i = 0; i < paths.length; i += batchSize) {
+    stagedCount += await stageBatch(paths.slice(i, i + batchSize));
   }
-
-  return { stagedCount: pathsToStage.length, skippedLargeFiles, skippedSecurityFiles, skippedUnavailableFiles };
+  return {
+    stagedCount,
+    skippedLargeFiles: [...skippedLargeFiles],
+    skippedSecurityFiles: [...skippedSecurityFiles],
+    skippedUnavailableFiles: [...skippedUnavailableFiles],
+  };
 }
 
 async function hasHeadCommit(cwd, envPath) {
@@ -267,6 +310,7 @@ async function checkStagedFiles(cwd, envPath) {
     ['diff', '--cached', '--raw', '--no-renames', '--no-abbrev', '--diff-filter=d', '-z'], cwd, envPath
   );
   const fields = raw.toString('utf8').split('\0');
+  const stagedFiles = [];
   for (let i = 0; i < fields.length - 1; i += 2) {
     const [, mode, , objectId] = fields[i].split(' ');
     const name = fields[i + 1];
@@ -274,11 +318,20 @@ async function checkStagedFiles(cwd, envPath) {
     if (!['100644', '100755'].includes(mode) || (!isKey && isForbiddenGitPath(name, cwd))) {
       throw new Error(`커밋 대기 목록에 제외 대상이 있습니다. Git에서 스테이징을 해제해 주세요. ${name}`);
     }
-    if (isKey) {
-      const size = Number(await execGitText(['cat-file', '-s', objectId], cwd, envPath));
-      if (size > MAX_SAFE_GIT_FILE_BYTES || !await isKeynoteArchive(objectId, cwd, envPath)) {
-        throw new Error(`Keynote 문서임을 확인할 수 없어 동기화를 중단했습니다. ${name}`);
-      }
+    stagedFiles.push({ name, objectId, isKey });
+  }
+  if (stagedFiles.length === 0) return;
+
+  const input = stagedFiles.map(({ objectId }) => objectId).join('\n') + '\n';
+  const rawSizes = await execGitBuffer(['cat-file', '--batch-check=%(objectsize)'], cwd, envPath, 'git', input);
+  const sizes = rawSizes.toString('utf8').trimEnd().split('\n');
+  for (const [i, { name, objectId, isKey }] of stagedFiles.entries()) {
+    const size = sizes[i];
+    if (!/^\d+$/.test(size ?? '') || Number(size) > MAX_SAFE_GIT_FILE_BYTES) {
+      throw new Error(`커밋 대기 목록에 용량이 45MB를 넘거나 확인할 수 없는 파일이 있습니다. Git에서 스테이징을 해제해 주세요. ${name}`);
+    }
+    if (isKey && !await isKeynoteArchive(objectId, cwd, envPath)) {
+      throw new Error(`Keynote 문서임을 확인할 수 없어 동기화를 중단했습니다. ${name}`);
     }
   }
 }
@@ -456,16 +509,16 @@ async function isMergeInProgress(cwd, envPath) {
 async function mergeRemoteSafely(cwd, remoteRef, envPath) {
   const preservedUntracked = await preserveCollidingUntrackedFiles(cwd, remoteRef, envPath);
 
-  // 1. Try clean fast-forward first
-  try {
-    await execGitText(['merge', '--ff-only', remoteRef], cwd, envPath);
+  // 1. Try clean fast-forward first.
+  const fastForwarded = await execGitText(['merge', '--ff-only', remoteRef], cwd, envPath)
+    .then(() => true, () => false);
+  if (fastForwarded) {
+    let skippedUnavailableFiles = [];
     if (preservedUntracked.length > 0) {
-      await stageSafeVaultChanges(cwd, envPath);
+      ({ skippedUnavailableFiles } = await stageSafeVaultChanges(cwd, envPath));
       await commitStagedIfAny(cwd, `Folio preserve ${preservedUntracked.length} local file(s)`, envPath);
     }
-    return { conflictCopies: [...preservedUntracked] };
-  } catch {
-    // Diverged or unrelated histories -> fall through to real 3-way merge
+    return { conflictCopies: preservedUntracked, skippedUnavailableFiles };
   }
 
   // 2. Run 3-way merge without auto-discarding either side
@@ -508,17 +561,18 @@ async function mergeRemoteSafely(cwd, remoteRef, envPath) {
         toStage.push(copyRel);
       }
 
-      await execGitBuffer(['add', '--', ...toStage], cwd, envPath);
+      await execGitBuffer(['--literal-pathspecs', 'add', '--', ...toStage], cwd, envPath);
     } else if (oursBuf || theirsBuf) {
       // Modify/delete conflict: ALWAYS preserve the surviving/edited content rather than deleting user work
       const surviving = oursBuf || theirsBuf;
       fs.writeFileSync(absTarget, surviving);
-      await execGitBuffer(['add', '--', relPath], cwd, envPath);
+      await execGitBuffer(['--literal-pathspecs', 'add', '--', relPath], cwd, envPath);
     }
   }
 
+  let skippedUnavailableFiles = [];
   if (preservedUntracked.length > 0) {
-    await stageSafeVaultChanges(cwd, envPath);
+    ({ skippedUnavailableFiles } = await stageSafeVaultChanges(cwd, envPath));
   }
 
   if (await isMergeInProgress(cwd, envPath)) {
@@ -532,7 +586,7 @@ async function mergeRemoteSafely(cwd, remoteRef, envPath) {
     await commitStagedIfAny(cwd, `Folio merge ${remoteRef}`, envPath);
   }
 
-  return { conflictCopies };
+  return { conflictCopies, skippedUnavailableFiles };
 }
 
 async function checkoutTrackingBranchFromUnborn(cwd, remoteBranch, envPath) {
@@ -651,7 +705,13 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
       if (mode === 'pull') {
         return {
           status: 'pull',
-          message: buildSyncSummary(`GitHub(${remoteBranch})에서 클라우드 노트를 안전하게 불러왔습니다`, allConflictCopies, allSkippedLarge, allSkippedSecurity),
+          message: buildSyncSummary(
+            `GitHub(${remoteBranch})에서 클라우드 노트를 안전하게 불러왔습니다`,
+            allConflictCopies,
+            allSkippedLarge,
+            allSkippedSecurity,
+            describeUnavailablePaths(allSkippedUnavailable)
+          ),
           conflictCopies: allConflictCopies,
           skippedLargeFiles: Array.from(new Set(allSkippedLarge)),
           skippedSecurityFiles: Array.from(new Set(allSkippedSecurity)),
@@ -678,6 +738,7 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
           }
           const mergeRes = await mergeRemoteSafely(cwd, `origin/${remoteBranch}`, envPath);
           allConflictCopies.push(...mergeRes.conflictCopies);
+          allSkippedUnavailable.push(...mergeRes.skippedUnavailableFiles);
         }
       }
 
@@ -688,7 +749,8 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
             `GitHub(${remoteBranch || 'main'})에서 최신 노트를 안전하게 병합했습니다`,
             allConflictCopies,
             allSkippedLarge,
-            allSkippedSecurity
+            allSkippedSecurity,
+            describeUnavailablePaths(allSkippedUnavailable)
           ),
           conflictCopies: allConflictCopies,
           skippedLargeFiles: Array.from(new Set(allSkippedLarge)),
@@ -707,7 +769,7 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
 
     if (!(await hasHeadCommit(cwd, envPath))) {
       // Ensure at least .gitignore is committed if vault is completely empty
-      await execGitBuffer(['add', '--', '.gitignore'], cwd, envPath);
+      await execGitBuffer(['--literal-pathspecs', 'add', '--', '.gitignore'], cwd, envPath);
       await commitStagedIfAny(cwd, `Folio initial commit ${stamp}`, envPath);
     }
 
@@ -735,7 +797,7 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
         const rule = ignoredRules.get(file);
         return `${file} — ${rule ? rule + ' 규칙에 따라 제외' : 'Git 무시 규칙에 따라 제외'}`;
       }),
-      ...allSkippedUnavailable.map((file) => `${file} (파일 확인 실패)`),
+      ...describeUnavailablePaths(allSkippedUnavailable),
     ];
     const hasSkipped = Boolean(allSkippedLarge.length || allSkippedSecurity.length || skippedOtherFiles.length);
     return {
@@ -769,12 +831,21 @@ async function syncVaultGitSafely({ cwd, remoteUrl = '', mode = 'sync', envPath,
       committed ? '로컬 Git 커밋 완료 · 원격 저장소 미설정' : '원격 저장소 미설정 · 로컬 변경 없음',
       allConflictCopies,
       allSkippedLarge,
-      allSkippedSecurity
+      allSkippedSecurity,
+      describeUnavailablePaths(allSkippedUnavailable)
     ),
     conflictCopies: allConflictCopies,
     skippedLargeFiles: Array.from(new Set(allSkippedLarge)),
     skippedSecurityFiles: Array.from(new Set(allSkippedSecurity)),
   };
+}
+
+function describeUnavailablePaths(paths) {
+  if (!paths.length) return [];
+  return [
+    '동기화 중 찾을 수 없거나 읽을 수 없었던 파일입니다. 위치와 다운로드 상태를 확인한 뒤 다시 동기화해 주세요.',
+    ...new Set(paths.map(file => `${file} — 파일 확인 불가로 제외`)),
+  ];
 }
 
 function buildSyncSummary(baseMsg, conflictCopies, skippedLargeFiles, skippedSecurityFiles = [], skippedOtherFiles = []) {
