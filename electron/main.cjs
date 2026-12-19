@@ -39,9 +39,12 @@ const {
   installProductionCSP,
 } = require('./modules/security.cjs');
 const {
+  buildMcpConfig,
   connectAgentConfigSafe,
   disconnectAgentConfigSafe,
+  writePrivateFile,
 } = require('./modules/agentConfig.cjs');
+const { addCalendarDays, hasValidScheduleDates, isCalendarDate, scheduleRange } = require('./modules/scheduleDates.mjs');
 const {
   extractLegacyWordMarkdown,
   extractHwpMarkdown,
@@ -81,6 +84,8 @@ let lastSelfWriteAt = 0;
 
 const DISPLAY_GUIDE = fs.readFileSync(path.join(__dirname, 'modules', 'display-guide.md'), 'utf8').trim();
 const DISPLAY_GUIDE_HEADING = '## 화면 설정과 배율 단축키';
+const CALENDAR_GUIDE = fs.readFileSync(path.join(__dirname, 'modules', 'calendar-muse-guide.md'), 'utf8').trim();
+const CALENDAR_GUIDE_HEADING = '## 캘린더 일정과 뮤즈 연동';
 
 const DEFAULT_AI_CONFIG = {
   geminiApiKey: '',
@@ -110,7 +115,7 @@ let config = {
   bridge: {
     enabled: false,
     port: 43120,
-    token: '',
+    calendarToken: '',
   },
   windowBounds: {
     width: 1380,
@@ -120,7 +125,10 @@ let config = {
 };
 
 let bridgeServer = null;
-let bridgeRunningPort = 43120;
+let bridgeStarting = null;
+let bridgeAccessToken = '';
+let bridgeAllowWrites = false;
+let bridgeCredentialWritten = false;
 
 function getExtendedPath() {
   const home = os.homedir();
@@ -208,8 +216,8 @@ function loadConfig() {
     const cfgPath = getConfigPath();
     if (fs.existsSync(cfgPath)) {
       const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-      const { aiSecrets, bridgeToken, migratedFromPlaintext } = deserializeSecretsSecurely(parsed);
-      needsSecureMigrationSave = migratedFromPlaintext;
+      const { aiSecrets, calendarToken, migratedFromPlaintext } = deserializeSecretsSecurely(parsed);
+      needsSecureMigrationSave = migratedFromPlaintext || Boolean(parsed.bridge?.token || parsed.bridgeTokenEnc);
       config = {
         vaultPath: parsed.vaultPath || defaultVault,
         theme: parsed.theme || 'system',
@@ -226,7 +234,7 @@ function loadConfig() {
         bridge: {
           enabled: Boolean(parsed.bridge?.enabled),
           port: Number(parsed.bridge?.port) || 43120,
-          token: bridgeToken || generateBridgeToken(),
+          calendarToken,
         },
         windowBounds: {
           width: Math.max(880, Number(parsed.windowBounds?.width) || 1380),
@@ -240,7 +248,7 @@ function loadConfig() {
         theme: 'system',
         ai: { ...DEFAULT_AI_CONFIG },
         cloud: { gitRemote: '', lastGitSyncAt: null },
-        bridge: { enabled: false, port: 43120, token: generateBridgeToken() },
+        bridge: { enabled: false, port: 43120, calendarToken: '' },
       };
     }
   } catch {
@@ -249,7 +257,7 @@ function loadConfig() {
       theme: 'system',
       ai: { ...DEFAULT_AI_CONFIG },
       cloud: { gitRemote: '', lastGitSyncAt: null },
-      bridge: { enabled: false, port: 43120, token: generateBridgeToken() },
+      bridge: { enabled: false, port: 43120, calendarToken: '' },
     };
   }
   ensureVaultStructure(config.vaultPath);
@@ -264,12 +272,11 @@ function saveConfig() {
     const cfgPath = getConfigPath();
     fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
     const securePayload = serializeConfigSecurely(config);
-    fs.writeFileSync(cfgPath, JSON.stringify(securePayload, null, 2), {
-      encoding: 'utf-8',
-      mode: 0o600,
-    });
+    writePrivateFile(cfgPath, JSON.stringify(securePayload, null, 2));
+    return true;
   } catch (err) {
-    console.error('Failed to save config:', err);
+    console.error('Failed to save config:', err.code || 'write failed');
+    return false;
   }
 }
 
@@ -788,6 +795,8 @@ function seedStarterVault(vaultPath) {
 
 ${DISPLAY_GUIDE}
 
+${CALENDAR_GUIDE}
+
 <details>
 <summary>토글 블록을 클릭해 숨겨진 팁 확인하기</summary>
 
@@ -1052,8 +1061,11 @@ async function listAllPagesAsync() {
       .replace(/^- \[x\] (슬래시\(|`Cmd \+ K`로 모든 페이지)/gm, '- [ ] $1')
       .replace('`Cmd + J`로 **Gemini · Codex AI 어시스턴트**', '`Ctrl/Cmd + J`로 **Gemini · Codex · Claude AI 어시스턴트**');
   }
-  if (starter && !starter.isTrashed && !starter.content.split(/\r?\n/).includes(DISPLAY_GUIDE_HEADING)) {
-    starter.content = starter.content.trimEnd() + '\n\n' + DISPLAY_GUIDE + '\n';
+  if (starter && !starter.isTrashed) {
+    const guideHeadings = new Set(starter.content.split(/\r?\n/));
+    for (const [heading, section] of [[DISPLAY_GUIDE_HEADING, DISPLAY_GUIDE], [CALENDAR_GUIDE_HEADING, CALENDAR_GUIDE]]) {
+      if (!guideHeadings.has(heading)) starter.content = starter.content.trimEnd() + '\n\n' + section + '\n';
+    }
   }
   for (const page of pages) rememberPagePath(vaultPath, page.id, page.filePath);
   if (config.vaultPath === vaultPath && pendingCloudFiles.length > 0) {
@@ -1104,6 +1116,9 @@ async function savePageToDisk(page) {
     ? path.join(config.vaultPath, cleanFolder)
     : config.vaultPath;
 
+  if (!isPathInsideVault(targetDir, vaultPath)) {
+    throw new Error('보관함 외부에는 노트를 저장할 수 없습니다.');
+  }
   fs.mkdirSync(targetDir, { recursive: true });
 
   // Security: NEVER trust renderer-supplied filePath outside vaultPath (prevents Path Traversal)
@@ -1873,6 +1888,10 @@ app.whenReady().then(() => {
       if (realRelative === '..' || realRelative.startsWith(`..${path.sep}`) || path.isAbsolute(realRelative)) {
         return new Response('Forbidden', { status: 403 });
       }
+      const name = path.basename(realFile).toLowerCase();
+      if (name === 'folio-config.json' || name.startsWith('.folio-bridge-access.json')) {
+        return new Response('Forbidden', { status: 403 });
+      }
       if (!(await fs.promises.stat(realFile)).isFile()) {
         return new Response('Not Found', { status: 404 });
       }
@@ -1964,7 +1983,7 @@ app.whenReady().then(() => {
   startVaultWatcher();
   ensureExternalMcpScript();
   if (config.bridge?.enabled) {
-    startAgentBridgeServer();
+    startAgentBridgeServer().catch(err => console.error('Agent Bridge startup failed:', err.code || 'start failed'));
   }
   setTimeout(() => checkDueRemindersOnStartup(), 4000);
 
@@ -2763,15 +2782,9 @@ handleRendererRequest('app:checkUpdate', async () => {
 function escapeICS(text) {
   return String(text || '')
     .replace(/\\/g, '\\\\')
-    .replace(/\r?\n/g, '\\n')
+    .replace(/\r\n?|\n/g, '\\n')
     .replace(/,/g, '\\,')
     .replace(/;/g, '\\;');
-}
-
-function isCalendarDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const time = Date.parse(value + 'T00:00:00Z');
-  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
 }
 
 async function getScheduledItems({ from, to, includeDone = false } = {}) {
@@ -2779,18 +2792,17 @@ async function getScheduledItems({ from, to, includeDone = false } = {}) {
   const dbMap = new Map(pages.filter((p) => p.type === 'database').map((db) => [db.id, db.title]));
   const items = [];
   for (const p of pages) {
-    const dueDate = p.props?.dueDate || p.yamlMeta?.dueDate || p.yamlMeta?.date || '';
-    if (!dueDate || !/^\d{4}-\d{2}-\d{2}/.test(String(dueDate))) continue;
-    const dateOnly = String(dueDate).slice(0, 10);
-    if (!isCalendarDate(dateOnly)) continue;
+    const startDate = String(p.props?.startDate || p.yamlMeta?.startDate || '').slice(0, 10);
+    const dueDate = String(p.props?.dueDate || p.yamlMeta?.dueDate || p.yamlMeta?.date || '').slice(0, 10);
+    const range = scheduleRange({ startDate, dueDate });
     const done = Boolean(p.props?.done) || p.props?.status === '완료';
-    if (!includeDone && done) continue;
-    if (from && dateOnly < from) continue;
-    if (to && dateOnly > to) continue;
+    if (!range || (!includeDone && done)) continue;
+    if ((from && range.end < from) || (to && range.start > to)) continue;
     items.push({
       id: p.id,
       title: p.title || '제목 없음',
-      dueDate: dateOnly,
+      startDate: isCalendarDate(startDate) ? startDate : '',
+      dueDate: isCalendarDate(dueDate) ? dueDate : '',
       status: p.props?.status || '',
       priority: p.props?.priority || '보통',
       tags: Array.isArray(p.props?.tags) ? p.props.tags : [],
@@ -2802,10 +2814,10 @@ async function getScheduledItems({ from, to, includeDone = false } = {}) {
       contentPreview: (p.content || '').slice(0, 240),
     });
   }
-  return items.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  return items.sort((a, b) => (a.startDate || a.dueDate).localeCompare(b.startDate || b.dueDate));
 }
 
-function buildScheduleICS(items) {
+function buildScheduleICS(items, { includeDetails = true } = {}) {
   const nowStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const lines = [
     'BEGIN:VCALENDAR',
@@ -2817,11 +2829,11 @@ function buildScheduleICS(items) {
   ];
 
   for (const item of items) {
-    if (!isCalendarDate(item.dueDate)) continue;
-    const dt = item.dueDate.replace(/-/g, '');
-    const nextDate = new Date(`${item.dueDate}T00:00:00Z`);
-    nextDate.setUTCDate(nextDate.getUTCDate() + 1);
-    const dtEnd = nextDate.toISOString().slice(0, 10).replace(/-/g, '');
+    const range = scheduleRange(item);
+    if (!range) continue;
+    const dt = range.start.replace(/-/g, '');
+    // iCalendar uses an exclusive end date for all-day events.
+    const dtEnd = addCalendarDays(range.end, 1).replace(/-/g, '');
     const statusTag = item.status ? `[${item.status}] ` : '';
     const descParts = [];
     if (item.databaseTitle) descParts.push(`데이터베이스: ${item.databaseTitle}`);
@@ -2831,12 +2843,12 @@ function buildScheduleICS(items) {
 
     lines.push(
       'BEGIN:VEVENT',
-      `UID:${item.id}@folio.local`,
+      `UID:${escapeICS(item.id)}@folio.local`,
       `DTSTAMP:${nowStamp}`,
       `DTSTART;VALUE=DATE:${dt}`,
       `DTEND;VALUE=DATE:${dtEnd}`,
-      `SUMMARY:${escapeICS(`${statusTag}${item.title}`)}`,
-      `DESCRIPTION:${escapeICS(descParts.join('\n'))}`,
+      `SUMMARY:${escapeICS(includeDetails ? `${statusTag}${item.title}` : item.title)}`,
+      ...(includeDetails ? [`DESCRIPTION:${escapeICS(descParts.join('\n'))}`] : []),
       'END:VEVENT'
     );
   }
@@ -2852,7 +2864,9 @@ function ensureExternalMcpScript() {
     if (fs.existsSync(srcPath)) {
       const content = fs.readFileSync(srcPath, 'utf-8');
       fs.mkdirSync(path.dirname(destPath), { recursive: true });
-      fs.writeFileSync(destPath, content, 'utf-8');
+      if (!fs.existsSync(destPath) || fs.readFileSync(destPath, 'utf-8') !== content) {
+        writePrivateFile(destPath, content);
+      }
       return destPath;
     }
   } catch (err) {
@@ -2865,14 +2879,42 @@ function getNodeBinaryPath() {
   return findBinary('node') || 'node';
 }
 
+function getBridgeCredentialPath() {
+  return path.join(app.getPath('userData'), '.folio-bridge-access.json');
+}
+
+function writeBridgeCredential(port) {
+  const credentialPath = getBridgeCredentialPath();
+  const temp = credentialPath + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ port, token: bridgeAccessToken, pid: process.pid }), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temp, credentialPath);
+    bridgeCredentialWritten = true;
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+function removeBridgeCredential() {
+  if (!bridgeCredentialWritten) return;
+  bridgeCredentialWritten = false;
+  try {
+    fs.rmSync(getBridgeCredentialPath(), { force: true });
+  } catch (err) {
+    console.error('Agent Bridge credential cleanup failed:', err.code || 'cleanup failed');
+  }
+}
+
 function getAgentBridgeStatusPayload() {
-  const port = bridgeRunningPort || config.bridge?.port || 43120;
+  const port = bridgeServer?.address()?.port || config.bridge?.port || 43120;
   return {
     enabled: Boolean(config.bridge?.enabled),
-    running: Boolean(bridgeServer && bridgeServer.listening),
+    running: Boolean(bridgeServer?.listening && bridgeAccessToken),
+    allowWrites: bridgeAllowWrites,
+    calendarFeedActive: Boolean(config.bridge?.calendarToken),
     port,
     baseUrl: `http://127.0.0.1:${port}`,
-    token: config.bridge?.token || '',
+    credentialPath: getBridgeCredentialPath(),
     mcpScriptPath: ensureExternalMcpScript(),
     nodePath: getNodeBinaryPath(),
     vaultPath: config.vaultPath,
@@ -2924,36 +2966,42 @@ function notifyVaultUpdated() {
 }
 
 function startAgentBridgeServer() {
-  if (bridgeServer && bridgeServer.listening) return;
-  if (!config.bridge?.token) {
-    config.bridge = { ...(config.bridge || {}), token: generateBridgeToken() };
-    saveConfig();
-  }
+  if (bridgeStarting) return bridgeStarting;
+  if (bridgeServer?.listening && bridgeAccessToken) return Promise.resolve();
 
   const desiredPort = Number(config.bridge?.port) || 43120;
-
-  bridgeServer = http.createServer(async (req, res) => {
+  if (!Number.isInteger(desiredPort) || desiredPort < 1 || desiredPort > 65535) {
+    return Promise.reject(new Error('브릿지 포트 번호를 확인해 주세요.'));
+  }
+  const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
     const sendJson = (status, data) => {
       res.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',
-        'Access-Control-Allow-Origin': 'http://127.0.0.1',
+        'Cache-Control': 'no-store',
       });
       res.end(JSON.stringify(data));
     };
 
+    let requestToken = '';
+    const verifyWriteAccess = () => {
+      if (!bridgeAllowWrites || !verifyConstantTimeToken(requestToken, bridgeAccessToken)) {
+        const error = new Error('Folio의 외부 에이전트 연동에서 변경 허용을 먼저 켜 주세요.');
+        error.code = 'BRIDGE_WRITE_DENIED';
+        throw error;
+      }
+    };
+    const saveFromBridge = page => {
+      verifyWriteAccess();
+      return savePageToDisk(page);
+    };
+
     try {
       // DNS Rebinding protection: accept only localhost / 127.0.0.1 Host headers
-      if (!isValidLocalBridgeHost(req.headers.host)) {
+      if (!isValidLocalBridgeHost(req.headers.host) || req.headers.origin !== undefined) {
         return sendJson(403, { error: 'Forbidden Host header' });
-      }
-
-      if (req.method === 'OPTIONS') {
-        res.writeHead(204, {
-          'Access-Control-Allow-Origin': 'http://127.0.0.1',
-          'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-        });
-        return res.end();
       }
 
       const urlObj = new URL(req.url || '/', `http://127.0.0.1:${desiredPort}`);
@@ -2968,25 +3016,27 @@ function startAgentBridgeServer() {
         });
       }
 
-      // Constant-time token verification (Authorization Bearer header or ?token= for iCal feed)
       const authHeader = req.headers.authorization || '';
-      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const queryToken = urlObj.searchParams.get('token') || '';
-      const expected = config.bridge?.token || '';
-      const tokenOk =
-        !expected ||
-        verifyConstantTimeToken(bearer, expected) ||
-        (pathname === '/api/schedule.ics' && verifyConstantTimeToken(queryToken, expected));
+      requestToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const readingCalendar = req.method === 'GET' && pathname === '/api/schedule.ics';
+      const tokenOk = Boolean(bridgeAccessToken) && (
+        verifyConstantTimeToken(requestToken, bridgeAccessToken) ||
+        (readingCalendar && verifyConstantTimeToken(urlObj.searchParams.get('token'), config.bridge.calendarToken))
+      );
       if (!tokenOk) {
         return sendJson(401, { error: 'Unauthorized: valid Bearer token required' });
       }
 
-      if (req.method === 'GET' && pathname === '/api/schedule.ics') {
+      if (req.method !== 'GET') verifyWriteAccess();
+
+      if (readingCalendar) {
         const items = await getScheduledItems({ includeDone: true });
-        const ics = buildScheduleICS(items);
+        const ics = buildScheduleICS(items, { includeDetails: false });
         res.writeHead(200, {
           'Content-Type': 'text/calendar; charset=utf-8',
           'Content-Disposition': 'inline; filename="folio-schedule.ics"',
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
         });
         return res.end(ics);
       }
@@ -3063,7 +3113,7 @@ function startAgentBridgeServer() {
         const snippet = String(body.markdown || '').trim();
         if (!snippet) return sendJson(400, { error: 'markdown is required' });
         const sep = existing.content.trim().length > 0 ? '\n\n' : '';
-        const saved = await savePageToDisk({
+        const saved = await saveFromBridge({
           ...existing,
           content: `${existing.content.trimEnd()}${sep}${snippet}\n`,
         });
@@ -3113,7 +3163,7 @@ function startAgentBridgeServer() {
           createdAt: nowIso,
           updatedAt: nowIso,
         };
-        const saved = await savePageToDisk(newPage);
+        const saved = await saveFromBridge(newPage);
         notifyVaultUpdated();
         return sendJson(201, saved);
       }
@@ -3123,6 +3173,10 @@ function startAgentBridgeServer() {
         const existing = (await listAllPagesAsync()).find((p) => p.id === pageId && !p.isTrashed);
         if (!existing) return sendJson(404, { error: 'Page not found' });
         const body = await readJsonBody(req);
+        if (body.props && ('startDate' in Object(body.props) || 'dueDate' in Object(body.props)) &&
+            !hasValidScheduleDates({ ...existing.props, ...body.props })) {
+          return sendJson(400, { error: '시작일과 마감일은 YYYY-MM-DD 형식이며, 시작일은 마감일보다 늦을 수 없습니다.' });
+        }
         const updated = {
           ...existing,
           ...(body.title !== undefined ? { title: String(body.title) } : {}),
@@ -3134,7 +3188,7 @@ function startAgentBridgeServer() {
             ? { yamlMeta: { ...(existing.yamlMeta || {}), ...body.yamlMeta } }
             : {}),
         };
-        const saved = await savePageToDisk(updated);
+        const saved = await saveFromBridge(updated);
         notifyVaultUpdated();
         return sendJson(200, saved);
       }
@@ -3143,7 +3197,7 @@ function startAgentBridgeServer() {
         const pageId = decodeURIComponent(pathname.slice('/api/pages/'.length));
         const existing = (await listAllPagesAsync()).find((p) => p.id === pageId && !p.isTrashed);
         if (!existing) return sendJson(404, { error: 'Page not found' });
-        const trashed = await savePageToDisk({
+        const trashed = await saveFromBridge({
           ...existing,
           isTrashed: true,
           isFavorite: false,
@@ -3163,7 +3217,12 @@ function startAgentBridgeServer() {
         const clean = normalizeRelativeFolder(body.path || '');
         if (!clean) return sendJson(400, { error: 'path is required' });
         lastSelfWriteAt = Date.now();
-        fs.mkdirSync(path.join(config.vaultPath, clean), { recursive: true });
+        const folderPath = path.join(config.vaultPath, clean);
+        if (!isPathInsideVault(folderPath, config.vaultPath)) {
+          return sendJson(403, { error: '보관함 외부에는 폴더를 만들 수 없습니다.' });
+        }
+        verifyWriteAccess();
+        fs.mkdirSync(folderPath, { recursive: true });
         notifyVaultUpdated();
         return sendJson(201, { ok: true, path: clean, folders: await listAllFolders() });
       }
@@ -3188,17 +3247,19 @@ function startAgentBridgeServer() {
         return sendJson(200, { tags: tagCounts, categories: categoryCounts });
       }
 
-      if (req.method === 'GET' && pathname === '/api/daily') {
+      if (['GET', 'POST'].includes(req.method) && pathname === '/api/daily') {
         const now = new Date();
         const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-        const dateStr = (urlObj.searchParams.get('date') || localToday).slice(0, 10);
+        const dateStr = urlObj.searchParams.get('date') ?? localToday;
+        if (!isCalendarDate(dateStr)) return sendJson(400, { error: '날짜 형식은 YYYY-MM-DD여야 합니다.' });
         const dailyTitle = `${dateStr} 오늘의 노트`;
         const existing = (await listAllPagesAsync()).find(
           (p) => !p.isTrashed && (p.title === dailyTitle || p.title === dateStr || p.id === `pg_daily_${dateStr}`)
         );
         if (existing) return sendJson(200, existing);
+        if (req.method === 'GET') return sendJson(404, { error: '해당 날짜에 작성된 노트가 없습니다.' });
         const nowIso = now.toISOString();
-        const created = await savePageToDisk({
+        const created = await saveFromBridge({
           id: `pg_daily_${dateStr}`,
           title: dailyTitle,
           icon: '☀️',
@@ -3231,11 +3292,11 @@ function startAgentBridgeServer() {
         );
         const nowIso = now.toISOString();
         const saved = existing
-          ? await savePageToDisk({
+          ? await saveFromBridge({
               ...existing,
               content: existing.content.trimEnd() ? `${existing.content.trimEnd()}\n${entry}\n` : `${entry}\n`,
             })
-          : await savePageToDisk({
+          : await saveFromBridge({
               id: `pg_daily_${todayStr}`,
               title: dailyTitle,
               icon: '☀️',
@@ -3306,6 +3367,9 @@ function startAgentBridgeServer() {
       if (req.method === 'GET' && pathname === '/api/schedule') {
         const from = urlObj.searchParams.get('from') || undefined;
         const to = urlObj.searchParams.get('to') || undefined;
+        if (!hasValidScheduleDates({ startDate: from, dueDate: to })) {
+          return sendJson(400, { error: '조회 시작일과 종료일을 확인해 주세요.' });
+        }
         const includeDone = urlObj.searchParams.get('includeDone') === 'true';
         const items = await getScheduledItems({ from, to, includeDone });
         return sendJson(200, { count: items.length, items });
@@ -3313,8 +3377,9 @@ function startAgentBridgeServer() {
 
       if (req.method === 'POST' && pathname === '/api/schedule') {
         const body = await readJsonBody(req);
-        if (!body.title || !isCalendarDate(body.dueDate)) {
-          return sendJson(400, { error: 'title and dueDate (YYYY-MM-DD) are required' });
+        if (typeof body.title !== 'string' || !body.title.trim() || (!body.startDate && !body.dueDate) ||
+            !hasValidScheduleDates(body)) {
+          return sendJson(400, { error: '제목과 시작일 또는 마감일(YYYY-MM-DD)이 필요합니다. 시작일은 마감일보다 늦을 수 없습니다.' });
         }
         const all = (await listAllPagesAsync()).filter((p) => !p.isTrashed);
         const targetDb =
@@ -3337,7 +3402,8 @@ function startAgentBridgeServer() {
           props: {
             status: body.status || targetDb?.dbSchema?.statuses?.[0]?.label || '할 일',
             priority: ['높음', '보통', '낮음'].includes(body.priority) ? body.priority : '보통',
-            dueDate: String(body.dueDate).slice(0, 10),
+            startDate: body.startDate || '',
+            dueDate: body.dueDate || '',
             tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
             done: Boolean(body.done),
           },
@@ -3345,55 +3411,88 @@ function startAgentBridgeServer() {
           createdAt: nowIso,
           updatedAt: nowIso,
         };
-        const saved = await savePageToDisk(taskPage);
+        const saved = await saveFromBridge(taskPage);
         notifyVaultUpdated();
         return sendJson(201, saved);
       }
 
       return sendJson(404, { error: 'Endpoint not found' });
     } catch (err) {
-      return sendJson(500, { error: err?.message || 'Internal Server Error' });
+      if (err?.code === 'BRIDGE_WRITE_DENIED') return sendJson(403, { error: err.message });
+      return sendJson(500, { error: 'Folio 요청을 처리하지 못했습니다.' });
     }
   });
 
-  bridgeServer.on('error', (err) => {
-    console.error('Agent Bridge server error:', err);
-  });
-
-  bridgeServer.listen(desiredPort, '127.0.0.1', () => {
-    const addr = bridgeServer.address();
-    bridgeRunningPort = typeof addr === 'object' && addr ? addr.port : desiredPort;
-  });
+  bridgeServer = server;
+  bridgeStarting = new Promise((resolve, reject) => {
+    const failed = (err) => {
+      if (bridgeServer === server) stopAgentBridgeServer();
+      reject(err);
+    };
+    server.once('error', failed);
+    server.once('close', () => reject(new Error('브릿지가 중지되었습니다.')));
+    server.listen(desiredPort, '127.0.0.1', () => {
+      if (bridgeServer !== server) return;
+      try {
+        bridgeAccessToken = generateBridgeToken();
+        writeBridgeCredential(server.address().port);
+        server.removeListener('error', failed);
+        server.on('error', err => console.error('Agent Bridge server failed:', err.code || 'server error'));
+        resolve();
+      } catch (err) {
+        failed(err);
+      }
+    });
+  }).finally(() => { bridgeStarting = null; });
+  return bridgeStarting;
 }
 
 function stopAgentBridgeServer() {
-  if (bridgeServer) {
-    try {
-      bridgeServer.close();
-    } catch {
-      // ignore
-    }
-    bridgeServer = null;
-  }
+  bridgeAccessToken = '';
+  bridgeAllowWrites = false;
+  removeBridgeCredential();
+  const server = bridgeServer;
+  bridgeServer = null;
+  server?.close();
+  server?.closeAllConnections();
 }
 
 handleRendererRequest('bridge:getStatus', () => getAgentBridgeStatusPayload());
 
 handleRendererRequest('bridge:setEnabled', async (_e, enabled) => {
-  config.bridge = {
-    ...(config.bridge || {}),
-    enabled: Boolean(enabled),
-    port: Number(config.bridge?.port) || 43120,
-    token: config.bridge?.token || generateBridgeToken(),
-  };
-  saveConfig();
-  if (config.bridge.enabled) {
-    startAgentBridgeServer();
-    await new Promise((r) => setTimeout(r, 120));
+  if (enabled) {
+    await startAgentBridgeServer();
   } else {
     stopAgentBridgeServer();
   }
+  config.bridge.enabled = Boolean(enabled);
+  saveConfig();
   return getAgentBridgeStatusPayload();
+});
+
+handleRendererRequest('bridge:setWriteAccess', (_e, enabled) => {
+  if (enabled === true && !bridgeAccessToken) throw new Error('로컬 브릿지를 먼저 켜 주세요.');
+  bridgeAllowWrites = enabled === true;
+  return getAgentBridgeStatusPayload();
+});
+
+handleRendererRequest('bridge:revokeCalendarFeed', () => {
+  config.bridge.calendarToken = '';
+  if (!saveConfig()) {
+    throw new Error('현재 실행에서 주소를 폐기했지만 설정 파일에 저장하지 못했습니다.');
+  }
+  return getAgentBridgeStatusPayload();
+});
+
+handleRendererRequest('bridge:copyCalendarFeed', () => {
+  const status = getAgentBridgeStatusPayload();
+  if (!status.running) return false;
+  if (!config.bridge.calendarToken) {
+    config.bridge.calendarToken = generateBridgeToken();
+    saveConfig();
+  }
+  clipboard.writeText(`${status.baseUrl}/api/schedule.ics?token=${encodeURIComponent(config.bridge.calendarToken)}`);
+  return true;
 });
 
 handleRendererRequest('schedule:exportICS', async () => {
@@ -3420,6 +3519,9 @@ function getExternalAgentDefs() {
   const claudeConfigPath = isWin
     ? path.join(appData, 'Claude', 'claude_desktop_config.json')
     : path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+
+  const museConfigHome = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+  const museCodeConfigPath = path.join(museConfigHome, 'muse', 'settings.json');
 
   return [
     {
@@ -3457,17 +3559,11 @@ function getExternalAgentDefs() {
     },
     {
       id: 'muse',
-      name: 'Muse',
-      format: 'json',
-      configPath: isWin
-        ? path.join(appData, 'Muse', 'mcp_config.json')
-        : path.join(home, '.muse', 'mcp_config.json'),
-      detectPaths: [
-        path.join(home, '.muse'),
-        isWin
-          ? path.join(appData, 'Muse')
-          : path.join(home, 'Library', 'Application Support', 'Muse'),
-      ],
+      name: 'Muse Code',
+      format: 'muse',
+      configPath: museCodeConfigPath,
+      detectPaths: [path.dirname(museCodeConfigPath)],
+      binary: 'muse',
     },
   ];
 }
@@ -3477,13 +3573,18 @@ function isAgentConnected(def) {
     if (!fs.existsSync(def.configPath)) return false;
     const raw = fs.readFileSync(def.configPath, 'utf-8');
     if (def.format === 'toml') {
-      return /\[mcp_servers\.folio\]/.test(raw);
+      return /\[mcp_servers\.folio\.env\]\s*\r?\nFOLIO_BRIDGE_CREDENTIAL_FILE\s*=/.test(raw);
     }
     const parsed = JSON.parse(raw);
-    return Boolean(parsed?.mcpServers?.folio);
+    const server = (parsed?.mcpServers || parsed?.mcp_servers)?.folio;
+    return Boolean(server?.env?.FOLIO_BRIDGE_CREDENTIAL_FILE);
   } catch {
     return false;
   }
+}
+
+function isExternalAgentDetected(def) {
+  return def.detectPaths.some(p => fs.existsSync(p)) || Boolean(def.binary && findBinary(def.binary));
 }
 
 function listExternalAgentsStatus() {
@@ -3491,7 +3592,7 @@ function listExternalAgentsStatus() {
     id: def.id,
     name: def.name,
     configPath: def.configPath,
-    detected: def.detectPaths.some((p) => fs.existsSync(p)),
+    detected: isExternalAgentDetected(def),
     connected: isAgentConnected(def),
   }));
 }
@@ -3505,16 +3606,10 @@ function disconnectAgentConfig(def) {
 }
 
 async function ensureBridgeRunningForConnect() {
-  if (!config.bridge?.enabled || !bridgeServer || !bridgeServer.listening) {
-    config.bridge = {
-      ...(config.bridge || {}),
-      enabled: true,
-      port: Number(config.bridge?.port) || 43120,
-      token: config.bridge?.token || generateBridgeToken(),
-    };
+  await startAgentBridgeServer();
+  if (!config.bridge.enabled) {
+    config.bridge.enabled = true;
     saveConfig();
-    startAgentBridgeServer();
-    await new Promise((r) => setTimeout(r, 140));
   }
   return getAgentBridgeStatusPayload();
 }
@@ -3548,7 +3643,7 @@ handleRendererRequest('bridge:connectAllDetected', async () => {
   const defs = getExternalAgentDefs();
   const connectedNames = [];
   for (const def of defs) {
-    if (def.detectPaths.some((p) => fs.existsSync(p))) {
+    if (isExternalAgentDetected(def)) {
       connectAgentConfig(def, bridgeStatus);
       connectedNames.push(def.name);
     }
@@ -3561,9 +3656,12 @@ handleRendererRequest('bridge:connectAllDetected', async () => {
 });
 
 handleRendererRequest('bridge:testConnection', async () => {
-  const bridgeStatus = await ensureBridgeRunningForConnect();
+  const bridgeStatus = getAgentBridgeStatusPayload();
+  if (!bridgeStatus.running) throw new Error('로컬 브릿지를 먼저 켜 주세요.');
   const res = await fetch(`${bridgeStatus.baseUrl}/api/schedule?includeDone=true`, {
-    headers: { Authorization: `Bearer ${bridgeStatus.token}` },
+    headers: { Authorization: `Bearer ${bridgeAccessToken}` },
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
   });
   if (!res.ok) {
     throw new Error(`브릿지 응답 오류 (HTTP ${res.status})`);
@@ -3580,34 +3678,14 @@ handleRendererRequest('bridge:testConnection', async () => {
 });
 
 handleRendererRequest('bridge:exportMcpFile', async () => {
-  const bridgeStatus = await ensureBridgeRunningForConnect();
-  const mcpObj = {
-    mcpServers: {
-      folio: {
-        command: bridgeStatus.nodePath || getNodeBinaryPath(),
-        args: [bridgeStatus.mcpScriptPath],
-        env: {
-          FOLIO_BRIDGE_URL: bridgeStatus.baseUrl,
-          FOLIO_BRIDGE_TOKEN: bridgeStatus.token,
-        },
-      },
-    },
-  };
+  const mcpObj = buildMcpConfig(getAgentBridgeStatusPayload());
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'MCP 설정 파일(.json) 저장',
     defaultPath: path.join(app.getPath('desktop'), 'folio-mcp-config.json'),
     filters: [{ name: 'JSON', extensions: ['json'] }],
   });
   if (result.canceled || !result.filePath) return false;
-  fs.writeFileSync(result.filePath, `${JSON.stringify(mcpObj, null, 2)}\n`, {
-    encoding: 'utf-8',
-    mode: 0o600,
-  });
-  try {
-    fs.chmodSync(result.filePath, 0o600);
-  } catch {
-    // Windows chmod best-effort
-  }
+  writePrivateFile(result.filePath, `${JSON.stringify(mcpObj, null, 2)}\n`);
   return result.filePath;
 });
 

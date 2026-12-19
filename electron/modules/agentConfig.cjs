@@ -1,29 +1,40 @@
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('node:crypto');
 
 /**
  * Create a timestamped backup copy of an external agent's config file
  * before Folio modifies it, so existing MCP servers can NEVER be lost.
  */
 function writePrivateFile(filePath, content) {
-  fs.writeFileSync(filePath, content, { encoding: 'utf-8', mode: 0o600 });
+  const destination = fs.existsSync(filePath) ? fs.realpathSync(filePath) : filePath;
+  const temp = path.join(path.dirname(destination), `.folio-${randomUUID()}.tmp`);
   try {
-    fs.chmodSync(filePath, 0o600);
-  } catch {
-    // Windows chmod best-effort
+    fs.writeFileSync(temp, content, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(temp, destination);
+  } finally {
+    fs.rmSync(temp, { force: true });
   }
+}
+
+function buildMcpConfig(bridgeInfo, getNodeBinaryPath = () => 'node') {
+  return {
+    mcpServers: {
+      folio: {
+        command: bridgeInfo.nodePath || getNodeBinaryPath(),
+        args: [bridgeInfo.mcpScriptPath],
+        env: { FOLIO_BRIDGE_CREDENTIAL_FILE: bridgeInfo.credentialPath },
+      },
+    },
+  };
 }
 
 function backupExternalConfig(configPath) {
   if (!fs.existsSync(configPath)) return null;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupPath = `${configPath}.folio-backup-${stamp}.bak`;
-  fs.copyFileSync(configPath, backupPath);
-  try {
-    fs.chmodSync(backupPath, 0o600);
-  } catch {
-    // Windows chmod best-effort
-  }
+  const backupPath = `${configPath}.folio-backup-${stamp}-${randomUUID()}.bak`;
+  const savedConfig = fs.readFileSync(configPath);
+  fs.writeFileSync(backupPath, savedConfig, { mode: 0o600, flag: 'wx' });
   return backupPath;
 }
 
@@ -34,7 +45,7 @@ function backupExternalConfig(configPath) {
  */
 function connectAgentConfigSafe(def, bridgeInfo, getNodeBinaryPath) {
   fs.mkdirSync(path.dirname(def.configPath), { recursive: true });
-  const nodeBin = bridgeInfo.nodePath || getNodeBinaryPath();
+  const server = buildMcpConfig(bridgeInfo, getNodeBinaryPath).mcpServers.folio;
 
   if (def.format === 'toml') {
     let toml = '';
@@ -47,12 +58,11 @@ function connectAgentConfigSafe(def, bridgeInfo, getNodeBinaryPath) {
     const block = [
       '',
       '[mcp_servers.folio]',
-      `command = ${JSON.stringify(nodeBin)}`,
+      `command = ${JSON.stringify(server.command)}`,
       `args = [${JSON.stringify(bridgeInfo.mcpScriptPath)}]`,
       '',
       '[mcp_servers.folio.env]',
-      `FOLIO_BRIDGE_URL = ${JSON.stringify(bridgeInfo.baseUrl)}`,
-      `FOLIO_BRIDGE_TOKEN = ${JSON.stringify(bridgeInfo.token)}`,
+      `FOLIO_BRIDGE_CREDENTIAL_FILE = ${JSON.stringify(bridgeInfo.credentialPath)}`,
       '',
     ].join('\n');
     const nextToml = toml.trimEnd() ? `${toml.trimEnd()}\n${block}` : block.trimStart();
@@ -72,7 +82,7 @@ function connectAgentConfigSafe(def, bridgeInfo, getNodeBinaryPath) {
         parsed = obj;
       } catch (err) {
         throw new Error(
-          `기존 ${def.name} 설정 파일(${path.basename(def.configPath)})을 JSON으로 해석할 수 없어 기존 MCP 설정 보호를 위해 덮어쓰기를 중단했습니다. 파일의 문법 오류나 주석을 확인해 주세요. (${err.message})`
+          `기존 ${def.name} 설정 파일(${path.basename(def.configPath)})을 JSON으로 해석할 수 없어 기존 MCP 설정 보호를 위해 덮어쓰기를 중단했습니다. 파일의 문법 오류나 주석을 확인해 주세요.`
         );
       }
       // Backup existing valid config before writing
@@ -80,15 +90,26 @@ function connectAgentConfigSafe(def, bridgeInfo, getNodeBinaryPath) {
     }
   }
 
-  parsed.mcpServers = parsed.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {};
-  parsed.mcpServers.folio = {
-    command: nodeBin,
-    args: [bridgeInfo.mcpScriptPath],
-    env: {
-      FOLIO_BRIDGE_URL: bridgeInfo.baseUrl,
-      FOLIO_BRIDGE_TOKEN: bridgeInfo.token,
-    },
-  };
+  let key = 'mcpServers';
+  if (def.format === 'muse') {
+    if ((parsed.schema_version !== undefined && parsed.schema_version !== 1) ||
+        (Object.hasOwn(parsed, 'mcpServers') && Object.hasOwn(parsed, 'mcp_servers'))) {
+      throw new Error('Muse Code 설정의 schema_version 또는 MCP 서버 항목을 확인해 주세요.');
+    }
+    parsed.schema_version = 1;
+    // Honor the spelling already in use. Legacy settings also work in current Muse Code.
+    if (!Object.hasOwn(parsed, 'mcpServers')) key = 'mcp_servers';
+  }
+  if (Object.hasOwn(parsed, key) && (!parsed[key] || typeof parsed[key] !== 'object' || Array.isArray(parsed[key]))) {
+    throw new Error(`${def.name} MCP 서버 설정이 객체가 아니어서 수정하지 않았습니다.`);
+  }
+  parsed[key] ??= {};
+  if (def.format === 'muse') {
+    Object.assign(server, key === 'mcpServers'
+      ? { type: 'stdio', required: false }
+      : { transport: 'stdio', mode: 'optional' });
+  }
+  parsed[key].folio = server;
   writePrivateFile(def.configPath, `${JSON.stringify(parsed, null, 2)}\n`);
 }
 
@@ -112,15 +133,18 @@ function disconnectAgentConfigSafe(def) {
       `기존 ${def.name} 설정 파일(${path.basename(def.configPath)})의 JSON 형식이 올바르지 않아 안전을 위해 수정하지 않았습니다.`
     );
   }
-  if (parsed?.mcpServers?.folio) {
+  const servers = parsed?.mcpServers || (def.format === 'muse' ? parsed?.mcp_servers : undefined);
+  if (servers?.folio) {
     backupExternalConfig(def.configPath);
-    delete parsed.mcpServers.folio;
+    delete servers.folio;
     writePrivateFile(def.configPath, `${JSON.stringify(parsed, null, 2)}\n`);
   }
 }
 
 module.exports = {
   backupExternalConfig,
+  buildMcpConfig,
+  writePrivateFile,
   connectAgentConfigSafe,
   disconnectAgentConfigSafe,
 };

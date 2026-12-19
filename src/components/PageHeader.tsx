@@ -1,3 +1,4 @@
+import ScheduleDateFields from './ScheduleDateFields';
 import React, { useState } from 'react';
 import {
   Image,
@@ -499,14 +500,9 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
 
             <div className="grid grid-cols-[100px_1fr] items-center gap-2">
               <span className="text-[var(--text-muted)] flex items-center gap-1.5">
-                <Calendar size={13} /> 마감일
+                <Calendar size={13} /> 일정
               </span>
-              <input
-                type="date"
-                value={props?.dueDate || ''}
-                onChange={(e) => updateProps({ dueDate: e.target.value })}
-                className="w-fit px-2 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[12.5px] outline-none focus:border-blue-500"
-              />
+              <div className="max-w-80"><ScheduleDateFields dates={props} onChange={updateProps} /></div>
             </div>
 
             <div className="grid grid-cols-[100px_1fr] items-center gap-2">

@@ -1,5 +1,6 @@
 import GanttView from './GanttView';
-import { koreanHoliday } from '../utils/koreanHolidays';
+import CalendarView from './CalendarView';
+import ScheduleDateFields from './ScheduleDateFields';
 import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -9,8 +10,6 @@ import {
   LayoutGrid,
   Plus,
   Search,
-  ChevronLeft,
-  ChevronRight,
   Maximize2,
   X,
   Trash2,
@@ -47,7 +46,6 @@ interface DatabaseViewProps {
   onOpenFullPage: (itemId: string) => void;
 }
 
-const WEEKDAYS_KO = ['일', '월', '화', '수', '목', '금', '토'];
 const COLOR_CYCLE: StatusColor[] = ['gray', 'blue', 'amber', 'emerald', 'purple', 'rose'];
 
 export const DatabaseView: React.FC<DatabaseViewProps> = ({
@@ -82,12 +80,6 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   const [inlineTagInput, setInlineTagInput] = useState('');
 
   const customFields: CustomFieldDef[] = schema.customFields || [];
-
-  // Calendar state
-  const today = new Date();
-  const [calYear, setCalYear] = useState(today.getFullYear());
-  const [calMonth, setCalMonth] = useState(today.getMonth()); // 0-indexed
-  const [dragOverDate, setDragOverDate] = useState<string | null>(null);
 
   const peekItem = useMemo(
     () => items.find((it) => it.id === peekItemId) || null,
@@ -203,31 +195,6 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
     const created = await onCreateItem(initialProps);
     setPeekItemId(created.id);
   };
-
-  // Calendar grid days
-  const calendarDays = useMemo(() => {
-    const firstOfMonth = new Date(calYear, calMonth, 1);
-    const startDayOfWeek = firstOfMonth.getDay();
-    const startDate = new Date(calYear, calMonth, 1 - startDayOfWeek);
-    const cells: { dateStr: string; day: number; inMonth: boolean; isToday: boolean }[] = [];
-    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-
-    for (let i = 0; i < 42; i++) {
-      const d = new Date(startDate);
-      d.setDate(startDate.getDate() + i);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const dayNum = String(d.getDate()).padStart(2, '0');
-      const dateStr = `${y}-${m}-${dayNum}`;
-      cells.push({
-        dateStr,
-        day: d.getDate(),
-        inMonth: d.getMonth() === calMonth,
-        isToday: dateStr === todayStr,
-      });
-    }
-    return cells;
-  }, [calYear, calMonth]);
 
   return (
     <div className="max-w-[1160px] mx-auto px-10 pb-24">
@@ -406,7 +373,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                 <th className="py-2.5 px-3 min-w-[240px]">이름</th>
                 <th className="py-2.5 px-3 w-36">상태</th>
                 <th className="py-2.5 px-3 w-28">우선순위</th>
-                <th className="py-2.5 px-3 w-40">마감일</th>
+                <th className="py-2.5 px-3 min-w-[240px]">일정</th>
                 <th className="py-2.5 px-3 min-w-[160px]">태그</th>
                 {customFields.map((f) => (
                   <th key={f.id} className="py-2.5 px-3 min-w-[130px]">
@@ -513,12 +480,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                     </td>
 
                     <td className="py-2 px-3">
-                      <input
-                        type="date"
-                        value={p.dueDate}
-                        onChange={(e) => updateItemProps(item, { dueDate: e.target.value })}
-                        className="bg-transparent text-[12.5px] text-[var(--text-muted)] outline-none hover:text-[var(--text-primary)] cursor-pointer"
-                      />
+                      <ScheduleDateFields dates={p} onChange={patch => updateItemProps(item, patch)} />
                     </td>
 
                     <td
@@ -838,164 +800,11 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
         </div>
       )}
 
-      {/* ================= 3. CALENDAR VIEW ================= */}
       {activeView === 'calendar' && (
-        <div className="rounded-xl border border-[var(--border-subtle)] overflow-hidden bg-[var(--bg-primary)]">
-          {/* Month Header */}
-          <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/60">
-            <div className="text-[16px] font-semibold">
-              {calYear}년 {calMonth + 1}월
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setCalYear(today.getFullYear());
-                  setCalMonth(today.getMonth());
-                }}
-                className="px-2.5 py-1 rounded-md text-[12.5px] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
-              >
-                오늘
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (calMonth === 0) {
-                    setCalYear((y) => y - 1);
-                    setCalMonth(11);
-                  } else {
-                    setCalMonth((m) => m - 1);
-                  }
-                }}
-                className="p-1.5 rounded-md hover:bg-[var(--bg-hover)]"
-              >
-                <ChevronLeft size={15} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (calMonth === 11) {
-                    setCalYear((y) => y + 1);
-                    setCalMonth(0);
-                  } else {
-                    setCalMonth((m) => m + 1);
-                  }
-                }}
-                className="p-1.5 rounded-md hover:bg-[var(--bg-hover)]"
-              >
-                <ChevronRight size={15} />
-              </button>
-            </div>
-          </div>
-
-          {/* Weekday Headers */}
-          <div className="grid grid-cols-7 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/30">
-            {WEEKDAYS_KO.map((day, i) => (
-              <div
-                key={day}
-                className={`py-2 text-center text-[12px] font-medium ${
-                  i === 0
-                    ? 'text-rose-500'
-                    : i === 6
-                    ? 'text-blue-500'
-                    : 'text-[var(--text-muted)]'
-                }`}
-              >
-                {day}
-              </div>
-            ))}
-          </div>
-
-          {/* Calendar Cells */}
-          <div className="grid grid-cols-7 divide-x divide-y divide-[var(--border-subtle)]">
-            {calendarDays.map((cell) => {
-              const dayItems = filteredItems.filter(
-                (it) => it.props?.dueDate === cell.dateStr
-              );
-              const holiday = koreanHoliday(cell.dateStr);
-              const isOver = dragOverDate === cell.dateStr;
-
-              return (
-                <div
-                  key={cell.dateStr}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragOverDate(cell.dateStr);
-                  }}
-                  onDragLeave={() => {
-                    if (dragOverDate === cell.dateStr) setDragOverDate(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const cardId = dragCardId || e.dataTransfer.getData('text/plain');
-                    const target = items.find((it) => it.id === cardId);
-                    if (target) {
-                      updateItemProps(target, { dueDate: cell.dateStr });
-                    }
-                    setDragCardId(null);
-                    setDragOverDate(null);
-                  }}
-                  className={`group min-h-[112px] p-1.5 transition-colors ${
-                    !cell.inMonth ? 'bg-[var(--bg-sidebar)]/35 opacity-55' : ''
-                  } ${isOver ? 'bg-blue-500/10 ring-2 ring-inset ring-blue-500/50' : ''}`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span
-                      className={`text-[12px] w-6 h-6 flex items-center justify-center rounded-full font-medium ${
-                        cell.isToday
-                          ? 'bg-rose-500 text-white'
-                          : 'text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {cell.day}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleQuickCreate({ dueDate: cell.dateStr })}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[var(--bg-active)] text-[var(--text-muted)]"
-                      title={`${cell.dateStr}에 항목 추가`}
-                    >
-                      <Plus size={13} />
-                    </button>
-                  </div>
-                  {holiday && <p className="mb-1 break-words text-[11px] font-medium text-rose-600 dark:text-rose-400">{holiday}</p>}
-
-                  <div className="space-y-1">
-                    {dayItems.map((item) => {
-                      const p = getProps(item);
-                      const stStyle = STATUS_COLOR_STYLES[statusColorOf(p.status)];
-                      return (
-                        <div
-                          key={item.id}
-                          draggable
-                          onDragStart={(e) => {
-                            setDragCardId(item.id);
-                            e.dataTransfer.setData('text/plain', item.id);
-                          }}
-                          onDragEnd={() => {
-                            setDragCardId(null);
-                            setDragOverDate(null);
-                          }}
-                          onClick={() => setPeekItemId(item.id)}
-                          className={`px-1.5 py-1 rounded text-[11.5px] font-medium truncate cursor-pointer flex items-center gap-1 hover:brightness-95 ${stStyle.badge}`}
-                          title={item.title}
-                        >
-                          <span className="shrink-0">{item.icon || '📄'}</span>
-                          <span className={`truncate ${p.done ? 'line-through opacity-70' : ''}`}>
-                            {item.title || '제목 없음'}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <CalendarView items={filteredItems} onCreate={handleQuickCreate} onDates={updateItemProps}
+          onOpen={setPeekItemId} styleOf={item => STATUS_COLOR_STYLES[statusColorOf(getProps(item).status)].badge} />
       )}
 
-      {/* ================= 4. GALLERY VIEW ================= */}
       {activeView === 'gantt' && <GanttView items={filteredItems} onDates={updateItemProps} onOpen={setPeekItemId} />}
 
       {activeView === 'gallery' && (

@@ -139,7 +139,9 @@ export interface AgentBridgeStatus {
   running: boolean;
   port: number;
   baseUrl: string;
-  token: string;
+  allowWrites: boolean;
+  calendarFeedActive: boolean;
+  credentialPath: string;
   mcpScriptPath: string;
   nodePath?: string;
   vaultPath: string;
@@ -352,6 +354,8 @@ export interface FolioBridge {
   checkForUpdates: () => Promise<UpdateCheckResult>;
   getAgentBridgeStatus: () => Promise<AgentBridgeStatus>;
   setAgentBridgeEnabled: (enabled: boolean) => Promise<AgentBridgeStatus>;
+  setAgentBridgeWriteAccess: (enabled: boolean) => Promise<AgentBridgeStatus>;
+  revokeCalendarFeed: () => Promise<AgentBridgeStatus>;
   getExternalAgents: () => Promise<ExternalAgentStatus[]>;
   connectExternalAgent: (agentId: string) => Promise<{
     bridgeStatus: AgentBridgeStatus;
@@ -377,6 +381,7 @@ export interface FolioBridge {
   exportMcpConfigFile: () => Promise<string | false>;
   openAppleShortcuts: () => Promise<boolean>;
   exportScheduleICS: () => Promise<string | false>;
+  copyCalendarFeed: () => Promise<boolean>;
   listHistory: (pageId: string) => Promise<HistorySnapshot[]>;
   saveHistoryNow: (page: PageDoc) => Promise<boolean>;
   listGitHistory: (pageId: string) => Promise<GitHistoryResult>;

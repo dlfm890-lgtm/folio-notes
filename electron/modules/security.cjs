@@ -161,7 +161,7 @@ function verifyConstantTimeToken(candidate, expected) {
 }
 
 function isValidLocalBridgeHost(hostHeader) {
-  if (!hostHeader) return true;
+  if (!hostHeader) return false;
   return /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i.test(String(hostHeader).trim());
 }
 
@@ -208,13 +208,18 @@ function serializeConfigSecurely(configObj) {
     delete clone.aiSecretsEnc;
   }
 
-  // Also encrypt bridge bearer token if possible
-  if (clone.bridge?.token && canEncrypt) {
-    try {
-      clone.bridgeTokenEnc = safeStorage.encryptString(String(clone.bridge.token)).toString('base64');
-      delete clone.bridge.token;
-    } catch {
-      // keep fallback if encryption fails
+  // Bridge access tokens are session-only. Persist a feed-only token when OS encryption is available.
+  delete clone.bridgeTokenEnc;
+  if (clone.bridge) {
+    delete clone.bridge.token;
+    const calendarToken = clone.bridge.calendarToken;
+    delete clone.bridge.calendarToken;
+    if (calendarToken && canEncrypt) {
+      try {
+        clone.calendarTokenEnc = safeStorage.encryptString(calendarToken).toString('base64');
+      } catch {
+        // A feed token can remain active for this session without being persisted.
+      }
     }
   }
 
@@ -222,8 +227,8 @@ function serializeConfigSecurely(configObj) {
 }
 
 /**
- * Decrypt API keys (and bridge token) from folio-config.json on startup.
- * Returns { aiSecrets, bridgeToken, migratedFromPlaintext }.
+ * Decrypt API keys and the calendar feed token from folio-config.json on startup.
+ * Returns { aiSecrets, calendarToken, migratedFromPlaintext }.
  */
 function deserializeSecretsSecurely(parsed) {
   const aiSecrets = {};
@@ -250,18 +255,15 @@ function deserializeSecretsSecurely(parsed) {
     }
   }
 
-  let bridgeToken = parsed?.bridge?.token || '';
-  if (parsed?.bridgeTokenEnc && canDecrypt) {
+  let calendarToken = '';
+  if (parsed?.calendarTokenEnc && canDecrypt) {
     try {
-      bridgeToken = safeStorage.decryptString(Buffer.from(parsed.bridgeTokenEnc, 'base64'));
+      calendarToken = safeStorage.decryptString(Buffer.from(parsed.calendarTokenEnc, 'base64'));
     } catch {
-      // ignore
+      // An unreadable feed credential is replaced when the user copies a new subscription.
     }
-  } else if (bridgeToken && canDecrypt) {
-    migratedFromPlaintext = true;
   }
-
-  return { aiSecrets, bridgeToken, migratedFromPlaintext };
+  return { aiSecrets, calendarToken, migratedFromPlaintext };
 }
 
 /**

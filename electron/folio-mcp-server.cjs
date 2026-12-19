@@ -4,15 +4,33 @@
  * Exposes 18 tools for external AI agents (Antigravity, Codex, Claude Desktop, Cursor, Muse)
  * to search, read, write, organize, and manage schedules/todos in the local Folio workspace.
  *
- * Environment variables:
- *   FOLIO_BRIDGE_URL   (default: http://127.0.0.1:43120)
- *   FOLIO_BRIDGE_TOKEN (Bearer token shown in Folio -> 외부 에이전트 연동)
+ * FOLIO_BRIDGE_CREDENTIAL_FILE points to the private session credential written by Folio.
  */
 
 const readline = require('readline');
+const fs = require('node:fs/promises');
 
-const BASE_URL = (process.env.FOLIO_BRIDGE_URL || 'http://127.0.0.1:43120').replace(/\/+$/, '');
-const TOKEN = (process.env.FOLIO_BRIDGE_TOKEN || '').trim();
+async function readBridgeCredential() {
+  let file;
+  try {
+    const filePath = process.env.FOLIO_BRIDGE_CREDENTIAL_FILE;
+    const unix = process.platform !== 'win32';
+    file = await fs.open(filePath, fs.constants.O_RDONLY | (unix ? fs.constants.O_NOFOLLOW : 0));
+    const stat = await file.stat();
+    if (!stat.isFile() || (unix && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) {
+      throw new Error();
+    }
+    const { port, token, pid } = JSON.parse(await file.readFile('utf8'));
+    if (!Number.isInteger(port) || port < 1 || port > 65535 ||
+        typeof token !== 'string' || !Number.isInteger(pid) || pid < 1) throw new Error();
+    process.kill(pid, 0);
+    return { baseUrl: `http://127.0.0.1:${port}`, token };
+  } catch {
+    throw new Error('Folio에서 로컬 브릿지를 켜고 외부 에이전트를 다시 연결해 주세요.');
+  } finally {
+    await file?.close().catch(() => {});
+  }
+}
 
 const TOOLS = [
   {
@@ -131,11 +149,12 @@ const TOOLS = [
   },
   {
     name: 'folio_get_daily_note',
-    description: 'Get (or automatically create) the Daily Note for today or a specified YYYY-MM-DD date.',
+    description: 'Read an existing Daily Note. Set create to true to create a missing note when Folio allows changes.',
     inputSchema: {
       type: 'object',
       properties: {
         date: { type: 'string', description: 'Optional date in YYYY-MM-DD format (defaults to today)' },
+        create: { type: 'boolean', description: 'Create the note if missing (default: false)' },
       },
     },
   },
@@ -152,7 +171,7 @@ const TOOLS = [
   },
   {
     name: 'folio_get_schedule',
-    description: 'Get scheduled items and tasks (with dueDate, status, priority, tags) from Folio.',
+    description: 'Get scheduled items and tasks whose start and due dates overlap the requested range from Folio.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -164,19 +183,20 @@ const TOOLS = [
   },
   {
     name: 'folio_add_schedule',
-    description: 'Add a new scheduled task or event with a due date into a Folio database.',
+    description: 'Add a new scheduled task or event with a start date, a due date, or both in a Folio database.',
     inputSchema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Task or event title' },
-        dueDate: { type: 'string', description: 'Due date in YYYY-MM-DD format' },
+        startDate: { type: 'string', description: 'Start date in YYYY-MM-DD format' },
+        dueDate: { type: 'string', description: 'Inclusive due date in YYYY-MM-DD format' },
         priority: { type: 'string', enum: ['높음', '보통', '낮음'], description: 'Priority level' },
         status: { type: 'string', description: 'Status label (default: "할 일")' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags' },
         databaseId: { type: 'string', description: 'Optional target database ID' },
         content: { type: 'string', description: 'Optional Markdown notes for the task' },
       },
-      required: ['title', 'dueDate'],
+      required: ['title'],
     },
   },
   {
@@ -188,7 +208,8 @@ const TOOLS = [
         id: { type: 'string', description: 'Task Page ID' },
         status: { type: 'string', description: 'New status (e.g. "진행 중", "완료")' },
         priority: { type: 'string', enum: ['높음', '보통', '낮음'], description: 'New priority' },
-        dueDate: { type: 'string', description: 'New due date YYYY-MM-DD' },
+        startDate: { type: 'string', description: 'New start date YYYY-MM-DD, or an empty string to clear it' },
+        dueDate: { type: 'string', description: 'New due date YYYY-MM-DD, or an empty string to clear it' },
         done: { type: 'boolean', description: 'Mark completed (true) or incomplete (false)' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Updated tags array' },
       },
@@ -224,12 +245,17 @@ const TOOLS = [
 ];
 
 async function bridgeFetch(endpoint, options = {}) {
+  const { baseUrl, token } = await readBridgeCredential();
   const headers = {
     'Content-Type': 'application/json',
-    ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}),
-    ...(options.headers || {}),
+    Authorization: `Bearer ${token}`,
   };
-  const res = await fetch(`${BASE_URL}${endpoint}`, { ...options, headers });
+  const res = await fetch(`${baseUrl}${endpoint}`, {
+    ...options,
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(30_000),
+  });
   const text = await res.text();
   let data;
   try {
@@ -306,7 +332,7 @@ async function handleToolCall(name, args = {}) {
       return bridgeFetch('/api/tags');
     case 'folio_get_daily_note': {
       const q = args.date ? `?date=${encodeURIComponent(String(args.date))}` : '';
-      return bridgeFetch(`/api/daily${q}`);
+      return bridgeFetch(`/api/daily${q}`, { method: args.create === true ? 'POST' : 'GET' });
     }
     case 'folio_quick_capture':
       return bridgeFetch('/api/daily/capture', {
@@ -326,6 +352,7 @@ async function handleToolCall(name, args = {}) {
         method: 'POST',
         body: JSON.stringify({
           title: args.title,
+          startDate: args.startDate,
           dueDate: args.dueDate,
           priority: args.priority || '보통',
           status: args.status || '할 일',
@@ -341,6 +368,7 @@ async function handleToolCall(name, args = {}) {
           props: {
             ...(args.status !== undefined ? { status: args.status } : {}),
             ...(args.priority !== undefined ? { priority: args.priority } : {}),
+            ...(args.startDate !== undefined ? { startDate: args.startDate } : {}),
             ...(args.dueDate !== undefined ? { dueDate: args.dueDate } : {}),
             ...(args.done !== undefined ? { done: Boolean(args.done) } : {}),
             ...(args.tags !== undefined ? { tags: args.tags } : {}),

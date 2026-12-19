@@ -18,6 +18,7 @@ const BASELINE_GITIGNORE_LINES = [
   '.env',
   '.env.*',
   'folio-config.json',
+  '.folio-bridge-access.json*',
 ];
 
 const STARTER_FILENAMES = new Set([
@@ -147,6 +148,7 @@ function classifyForbiddenGitPath(relPosixPath, cwd = '') {
   }
   if (
     lower === 'folio-config.json' ||
+    lower.startsWith('.folio-bridge-access.json') ||
     lower === '.env' ||
     lower.startsWith('.env.') ||
     lower.endsWith('.pem') ||

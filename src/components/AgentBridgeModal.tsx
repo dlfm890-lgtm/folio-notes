@@ -1,3 +1,4 @@
+import { scheduleRange } from '../../electron/modules/scheduleDates.mjs';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
@@ -17,7 +18,6 @@ import {
   Activity,
   ChevronDown,
   ChevronUp,
-  MessageSquare,
 } from 'lucide-react';
 import { AgentBridgeStatus, ExternalAgentStatus, PageDoc } from '../types';
 import { storage } from '../utils/storage';
@@ -59,7 +59,7 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
       const res = await storage.connectExternalAgent(agentId);
       setStatus(res.bridgeStatus);
       setAgents(res.agents);
-      onToast(`${res.connectedName}에 자동 연결 완료! 해당 앱을 재시작하면 바로 동작합니다.`);
+      onToast(`${res.connectedName}에 에 Folio 설정을 저장했습니다. 새 세션에서 연결을 확인해 주세요.`);
     } catch (err: any) {
       onToast(err?.message || '자동 연결에 실패했습니다.');
     } finally {
@@ -100,17 +100,11 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
     }
   };
 
-  const upcomingSchedules = useMemo(() => {
-    return pages
-      .filter((p) => !p.isTrashed && (p.props?.dueDate || p.yamlMeta?.dueDate))
-      .map((p) => ({
-        id: p.id,
-        title: p.title || '제목 없음',
-        dueDate: String(p.props?.dueDate || p.yamlMeta?.dueDate || '').slice(0, 10),
-        status: p.props?.status || '',
-        done: Boolean(p.props?.done) || p.props?.status === '완료',
-      }))
-      .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  const scheduleCount = useMemo(() => {
+    return pages.filter(page => !page.isTrashed && scheduleRange({
+      startDate: String(page.props?.startDate || page.yamlMeta?.startDate || '').slice(0, 10),
+      dueDate: String(page.props?.dueDate || page.yamlMeta?.dueDate || page.yamlMeta?.date || '').slice(0, 10),
+    })).length;
   }, [pages]);
 
   if (!open) return null;
@@ -130,7 +124,7 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
     if (!status || toggling) return;
     setToggling(true);
     try {
-      const next = await storage.setAgentBridgeEnabled(!status.enabled);
+      const next = await storage.setAgentBridgeEnabled(!status.running);
       setStatus(next);
       onToast(
         next.running
@@ -171,17 +165,42 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
   };
 
   const handleOpenShortcuts = async () => {
-    const opened = await storage.openAppleShortcuts();
-    if (opened) {
-      onToast('Apple 단축어 앱을 열었습니다. "URL 내용 가져오기"에 엔드포인트와 토큰을 붙여넣으세요.');
-    } else {
-      await copyText('curl', curlExample, 'HTTP REST API 명령이');
+    if (await storage.openAppleShortcuts()) onToast('Apple 단축어 앱을 열었습니다.');
+  };
+
+  const handleCopyCalendarFeed = async () => {
+    try {
+      if (await storage.copyCalendarFeed()) {
+        setStatus(current => current && { ...current, calendarFeedActive: true });
+        onToast('일정 읽기 전용 구독 주소를 복사했습니다.');
+      } else onToast('로컬 브릿지를 먼저 켜 주세요.');
+    } catch {
+      onToast('구독 주소를 복사하지 못했습니다.');
     }
   };
 
-  const agentPromptText = status
-    ? `내 로컬 Folio 노트·일정 브릿지에 연결해서 작업해 줘.\n- Base URL: ${status.baseUrl}\n- Header: Authorization: Bearer ${status.token}\n- 일정 조회: GET ${status.baseUrl}/api/schedule\n- 일정 추가: POST ${status.baseUrl}/api/schedule (JSON: {"title","dueDate":"YYYY-MM-DD","priority":"높음|보통|낮음"})\n- 노트 조회/생성: GET/POST ${status.baseUrl}/api/pages`
-    : '';
+  const handleRevokeCalendarFeed = async () => {
+    try {
+      setStatus(await storage.revokeCalendarFeed());
+      onToast('기존 구독 주소를 폐기했습니다.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : '구독 주소를 폐기하지 못했습니다.');
+    }
+  };
+
+  const handleWriteAccess = async (enabled: boolean) => {
+    setToggling(true);
+    try {
+      setStatus(await storage.setAgentBridgeWriteAccess(enabled));
+    } catch {
+      onToast('변경 권한을 설정하지 못했습니다.');
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  const museDesktopPrompt = '이 Mac에서 컴퓨터 제어가 가능하면 Folio 앱을 열어 내가 지정한 데이터베이스의 캘린더 탭으로 이동해 줘. 지정한 날짜 범위에 걸치는 일정의 제목과 기간만 보여 줘. 새 일정을 요청하면 먼저 제목, 시작일, 마감일을 확인해 줘. 토큰이나 설정 파일을 열거나 채팅에 첨부하지 마.';
+  const museCodePrompt = 'Folio MCP의 folio_get_schedule로 이번 주와 겹치는 일정을 제목과 시작일·마감일로 보여 줘. 일정 추가나 수정은 내가 확인한 다음 실행해 줘.';
 
   const handleExportICS = async () => {
     const saved = await storage.exportScheduleICS();
@@ -198,8 +217,7 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
               command: status.nodePath || 'node',
               args: [status.mcpScriptPath],
               env: {
-                FOLIO_BRIDGE_URL: status.baseUrl,
-                FOLIO_BRIDGE_TOKEN: status.token,
+                FOLIO_BRIDGE_CREDENTIAL_FILE: status.credentialPath,
               },
             },
           },
@@ -209,13 +227,20 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
       )
     : '';
 
-  const icsFeedUrl = status
-    ? `${status.baseUrl}/api/schedule.ics?token=${encodeURIComponent(status.token)}`
-    : '';
-
-  const curlExample = status
-    ? `# 일정 조회\ncurl -H "Authorization: Bearer ${status.token}" "${status.baseUrl}/api/schedule"\n\n# 새 일정 추가\ncurl -X POST -H "Authorization: Bearer ${status.token}" -H "Content-Type: application/json" \\\n  -d '{"title":"주간 회의 준비","dueDate":"2026-12-20","priority":"높음"}' \\\n  "${status.baseUrl}/api/schedule"`
-    : '';
+  const restExample = `// FOLIO_BRIDGE_CREDENTIAL_FILE에 MCP 설정에 표시된 로컬 파일 경로를 지정합니다.
+const fs = require('node:fs');
+const { port, token, pid } = JSON.parse(
+  fs.readFileSync(process.env.FOLIO_BRIDGE_CREDENTIAL_FILE, 'utf8')
+);
+process.kill(pid, 0);
+fetch(\`http://127.0.0.1:\${port}/api/schedule\`, {
+  headers: { Authorization: \`Bearer \${token}\` },
+  redirect: 'error',
+  signal: AbortSignal.timeout(5000),
+}).then(response => {
+  if (!response.ok) throw new Error(\`HTTP \${response.status}\`);
+  return response.json();
+}).then(console.log);`;
 
   return (
     <div
@@ -288,7 +313,7 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
                       <span>{ag.name}</span>
                       {ag.connected ? (
                         <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold">
-                          연결됨
+                          등록됨
                         </span>
                       ) : ag.detected ? (
                         <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400">
@@ -360,7 +385,7 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
                   </span>
                 </div>
                 <p className="text-[12px] text-[var(--text-muted)] mt-1">
-                  <strong>Codex · Claude · Muse · Antigravity · Cursor</strong> 등 외부 AI 에이전트가 Folio의 노트와 일정을 실시간으로 읽고 추가할 수 있도록 로컬 전용(<code>127.0.0.1</code>) API와 MCP 서버를 제공합니다.
+                  <strong>Codex · Claude · Muse Code · Antigravity · Cursor</strong> 등 외부 AI 에이전트가 Folio의 노트와 일정을 실시간으로 읽고 추가할 수 있도록 로컬 전용(<code>127.0.0.1</code>) API와 MCP 서버를 제공합니다.
                 </p>
               </div>
               <button
@@ -381,9 +406,18 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
             <div className="flex items-center gap-2 text-[11.5px] text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded-lg">
               <ShieldCheck size={14} className="shrink-0" />
               <span>
-                보안: 외부 네트워크에 노출되지 않는 <code>127.0.0.1</code> 전용이며, 모든 요청에 개인 Bearer 토큰 인증이 필요합니다.
+                브릿지는 이 컴퓨터에서만 접속할 수 있으며, 연결된 에이전트는 노트와 일정을 조회할 수 있습니다.
               </span>
             </div>
+
+            <label className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] p-2.5 text-xs">
+              <input type="checkbox" className="mt-0.5" checked={Boolean(status?.allowWrites)}
+                disabled={!status?.running || toggling} onChange={e => void handleWriteAccess(e.currentTarget.checked)} />
+              <span>
+                <strong>이번 세션에 노트·일정 변경 허용</strong>
+                <span className="mt-0.5 block text-[var(--text-muted)]">연결된 에이전트가 항목을 추가·수정하거나 휴지통으로 옮길 수 있습니다. 브릿지를 다시 켜면 조회 권한으로 돌아갑니다.</span>
+              </span>
+            </label>
 
             {status && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
@@ -404,17 +438,9 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
 
                 <div className="p-2.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[10.5px] text-[var(--text-muted)]">인증 토큰 (Bearer)</div>
-                    <code className="text-[12px] truncate block">{status.token || '생성 중...'}</code>
+                    <div className="text-[10.5px] text-[var(--text-muted)]">브릿지 인증</div>
+                    <p className="text-[12px]">브릿지가 시작될 때마다 새 세션 토큰을 발급합니다.</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText('token', status.token, '인증 토큰이')}
-                    className="p-1.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] shrink-0"
-                    title="복사"
-                  >
-                    {copiedKey === 'token' ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
-                  </button>
                 </div>
               </div>
             )}
@@ -429,8 +455,8 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
                   <span>캘린더 일정 연동 (.ics · Apple / Google / Outlook)</span>
                 </div>
                 <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                  Folio 데이터베이스에 마감일(<code>dueDate</code>)이 있는 항목{' '}
-                  <strong>{upcomingSchedules.length}건</strong>을 표준 iCalendar 형식으로 내보내거나 실시간 피드로 구독할 수 있습니다.
+                  시작일 또는 마감일이 있는 일정 <strong>{scheduleCount}건</strong>을 기간과 함께 내보냅니다.
+                  파일에는 일정 설명이 포함됩니다. 로컬 구독에는 제목과 날짜만 표시됩니다.
                 </p>
               </div>
               <button
@@ -443,22 +469,28 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
               </button>
             </div>
 
-            {status?.running && (
+            {(status?.running || status?.calendarFeedActive) && (
               <div className="p-2.5 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-subtle)] flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[10.5px] text-[var(--text-muted)]">
                     실시간 로컬 .ics 피드 URL (브릿지 실행 시)
                   </div>
-                  <code className="text-[11.5px] truncate block">{icsFeedUrl}</code>
+                  <p className="text-[11.5px]">일정 읽기 전용 주소입니다. 구독할 앱에만 붙여넣으세요.</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => copyText('ics', icsFeedUrl, '실시간 .ics 피드 URL이')}
-                  className="px-2 py-1 rounded hover:bg-[var(--bg-hover)] text-[11.5px] text-[var(--text-muted)] flex items-center gap-1 shrink-0"
-                >
-                  {copiedKey === 'ics' ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
-                  복사
-                </button>
+                <div className="flex flex-wrap justify-end gap-1">
+                  {status.running && (
+                    <button type="button" onClick={handleCopyCalendarFeed}
+                      className="flex items-center gap-1 rounded px-2 py-1 text-[11.5px] hover:bg-[var(--bg-hover)]">
+                      <Copy size={12} /> 구독 주소 복사
+                    </button>
+                  )}
+                  {status.calendarFeedActive && (
+                    <button type="button" onClick={handleRevokeCalendarFeed}
+                      className="rounded px-2 py-1 text-[11.5px] text-rose-600 hover:bg-[var(--bg-hover)]">
+                      기존 구독 주소 폐기
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -468,7 +500,7 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 font-semibold text-[14px]">
                 <Sparkles size={15} className="text-amber-500" />
-                <span>MCP 서버 설정 (Codex · Claude · Cursor · Antigravity · Muse)</span>
+                <span>MCP 서버 설정 (Codex · Claude · Cursor · Antigravity · Muse Code)</span>
               </div>
               <button
                 type="button"
@@ -480,7 +512,7 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
               </button>
             </div>
             <p className="text-[12px] text-[var(--text-muted)]">
-              외부 LLM이 Folio 전체를 제어할 수 있도록 <strong>18개 MCP 도구</strong>를 기본 제공합니다:
+              외부 LLM이 Folio의 노트와 일정을 다루는 <strong>18개 MCP 도구</strong>를 제공합니다.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] bg-[var(--bg-primary)] border border-[var(--border-subtle)] rounded-lg p-2.5">
               <div><strong className="text-blue-500">노트·검색:</strong> list_pages, search_notes, read_page, create_page, update_page, append_to_page, delete_page</div>
@@ -521,26 +553,42 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
             )}
           </div>
 
+          <section className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/40 p-4">
+            <h2 className="flex items-center gap-2 text-[14px] font-semibold"><Bot size={15} /> 뮤즈 연동 가이드</h2>
+            <div className="space-y-1 text-xs text-[var(--text-muted)]">
+              <p><strong>Muse Code</strong>에서 MCP 도구를 쓰려면 위 목록의 Muse Code에서 [자동 연결]을 누르세요.
+                새 Muse Code 세션을 열어 <code>/mcp</code>에 <code>folio</code>가 있는지 확인하세요.</p>
+              <button type="button" onClick={() => copyText('muse-code', museCodePrompt, 'Muse Code 예시가')}
+                className="rounded border border-[var(--border-subtle)] px-2 py-1 hover:bg-[var(--bg-hover)]">Muse Code 일정 조회 예시 복사</button>
+            </div>
+            <div className="space-y-1 text-xs text-[var(--text-muted)]">
+              <p><strong>Meta Muse 데스크톱</strong>에서 이 Mac의 컴퓨터 제어를 사용할 수 있다면, Folio 앱이 열린 상태에서 아래 요청을 붙여넣으세요.
+                컴퓨터 제어가 없으면 <code>.ics</code>를 내보낸 뒤 필요한 일정만 공유하세요.</p>
+              <button type="button" onClick={() => copyText('muse-desktop', museDesktopPrompt, 'Meta Muse 예시가')}
+                className="rounded border border-[var(--border-subtle)] px-2 py-1 hover:bg-[var(--bg-hover)]">Meta Muse 앱 요청 예시 복사</button>
+            </div>
+          </section>
+
           {/* 4. REST API / curl / Muse / Shortcuts */}
           <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/40 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 font-semibold text-[14px]">
                 <Terminal size={15} className="text-emerald-500" />
-                <span>HTTP REST API (Muse · 자동화 스크립트 · Apple 단축어)</span>
+                <span>HTTP REST API (로컬 자동화 스크립트)</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowRestCode((v) => !v)}
                 className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1"
               >
-                {showRestCode ? '코드 접기' : 'curl 보기'}
+                {showRestCode ? '코드 접기' : 'Node.js 예시 보기'}
                 {showRestCode ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
               </button>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={testingBridge}
+                disabled={testingBridge || !status?.running}
                 onClick={handleTestBridge}
                 className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-medium flex items-center gap-1.5 disabled:opacity-50"
               >
@@ -549,19 +597,11 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => copyText('prompt', agentPromptText, 'Muse/AI 연동 프롬프트가')}
+                onClick={() => copyText('rest', restExample, '로컬 REST API 예시가')}
                 className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] font-medium flex items-center gap-1.5"
               >
-                {copiedKey === 'prompt' ? <Check size={13} className="text-emerald-500" /> : <MessageSquare size={13} />}
-                Muse · AI 프롬프트 복사
-              </button>
-              <button
-                type="button"
-                onClick={() => copyText('curl', curlExample, 'curl REST API 예시가')}
-                className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] font-medium flex items-center gap-1.5"
-              >
-                {copiedKey === 'curl' ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
-                curl 명령 복사
+                {copiedKey === 'rest' ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                REST API 예시 복사
               </button>
               {!isWindowsPlatform() && (
                 <button
@@ -580,7 +620,7 @@ export const AgentBridgeModal: React.FC<AgentBridgeModalProps> = ({
             )}
             {showRestCode && (
               <pre className="p-3 rounded-lg bg-neutral-950 text-neutral-100 text-[11.5px] overflow-x-auto leading-relaxed">
-                {curlExample}
+                {restExample}
               </pre>
             )}
           </div>

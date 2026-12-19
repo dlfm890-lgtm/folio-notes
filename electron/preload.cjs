@@ -54,6 +54,8 @@ contextBridge.exposeInMainWorld('folio', {
   checkForUpdates: () => ipcRenderer.invoke('app:checkUpdate'),
   getAgentBridgeStatus: () => ipcRenderer.invoke('bridge:getStatus'),
   setAgentBridgeEnabled: (enabled) => ipcRenderer.invoke('bridge:setEnabled', enabled),
+  setAgentBridgeWriteAccess: (enabled) => ipcRenderer.invoke('bridge:setWriteAccess', enabled),
+  revokeCalendarFeed: () => ipcRenderer.invoke('bridge:revokeCalendarFeed'),
   getExternalAgents: () => ipcRenderer.invoke('bridge:getAgents'),
   connectExternalAgent: (agentId) => ipcRenderer.invoke('bridge:connectAgent', { agentId }),
   disconnectExternalAgent: (agentId) => ipcRenderer.invoke('bridge:disconnectAgent', { agentId }),
@@ -62,6 +64,7 @@ contextBridge.exposeInMainWorld('folio', {
   exportMcpConfigFile: () => ipcRenderer.invoke('bridge:exportMcpFile'),
   openAppleShortcuts: () => ipcRenderer.invoke('bridge:openShortcuts'),
   exportScheduleICS: () => ipcRenderer.invoke('schedule:exportICS'),
+  copyCalendarFeed: () => ipcRenderer.invoke('bridge:copyCalendarFeed'),
   onVaultChanged: (callback) => {
     const listener = () => callback();
     ipcRenderer.on('vault:changed', listener);

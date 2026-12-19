@@ -705,7 +705,9 @@ export const storage = {
       running: false,
       port: 43120,
       baseUrl: 'http://127.0.0.1:43120',
-      token: '',
+      allowWrites: false,
+      calendarFeedActive: false,
+      credentialPath: '',
       mcpScriptPath: '',
       vaultPath: '~/Documents/FolioVault',
     };
@@ -716,6 +718,16 @@ export const storage = {
       return window.folio.setAgentBridgeEnabled(enabled);
     }
     throw new Error('로컬 에이전트 브릿지는 데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async setAgentBridgeWriteAccess(enabled: boolean): Promise<AgentBridgeStatus> {
+    if (window.folio?.setAgentBridgeWriteAccess) return window.folio.setAgentBridgeWriteAccess(enabled);
+    throw new Error('로컬 에이전트 브릿지는 데스크톱 앱에서 사용할 수 있습니다.');
+  },
+
+  async revokeCalendarFeed(): Promise<AgentBridgeStatus> {
+    if (window.folio?.revokeCalendarFeed) return window.folio.revokeCalendarFeed();
+    throw new Error('로컬 구독은 데스크톱 앱에서 사용할 수 있습니다.');
   },
 
   async getExternalAgents(): Promise<ExternalAgentStatus[]> {
@@ -765,6 +777,10 @@ export const storage = {
       return window.folio.openAppleShortcuts();
     }
     return false;
+  },
+
+  async copyCalendarFeed(): Promise<boolean> {
+    return (await window.folio?.copyCalendarFeed?.()) ?? false;
   },
 
   async exportScheduleICS(): Promise<string | false> {

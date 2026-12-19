@@ -1,3 +1,5 @@
+import ScheduleDateFields from './ScheduleDateFields';
+import { scheduleRange } from '../../electron/modules/scheduleDates.mjs';
 import { useState } from 'react';
 import type { ItemProps, PageDoc } from '../types';
 import { koreanHoliday } from '../utils/koreanHolidays';
@@ -37,22 +39,14 @@ export default function GanttView({ items, onDates, onOpen }: {
         </div>
         {items.length === 0 && <p className="p-3 text-[var(--text-muted)]">표시할 항목이 없습니다.</p>}
         {items.map(item => {
-          const start = item.props?.startDate || item.props?.dueDate || '';
-          const end = item.props?.dueDate || item.props?.startDate || '';
+          const { start = '', end = '' } = scheduleRange(item.props) || {};
           const visible = start && end && start <= end && start <= monthEnd && end >= monthStart;
           const first = visible ? (Date.parse(start < monthStart ? monthStart : start) - month) / DAY : 0;
           const last = visible ? (Date.parse(end > monthEnd ? monthEnd : end) - month) / DAY + 1 : 0;
           return <div key={item.id} className="flex border-t border-[var(--border-subtle)]">
             <div className="w-72 shrink-0 space-y-1 px-3 py-2">
               <button type="button" className="block max-w-full truncate text-left font-medium hover:underline" onClick={() => onOpen(item.id)}>{item.title || '제목 없음'}</button>
-              <div className="flex gap-2">
-                <input type="date" aria-label="시작일" max={item.props?.dueDate || undefined} value={item.props?.startDate || ''} onChange={e => {
-                  if (e.currentTarget.validity.valid) onDates(item, { startDate: e.currentTarget.value });
-                }} className="min-w-0 bg-transparent" />
-                <input type="date" aria-label="마감일" min={item.props?.startDate || undefined} value={item.props?.dueDate || ''} onChange={e => {
-                  if (e.currentTarget.validity.valid) onDates(item, { dueDate: e.currentTarget.value });
-                }} className="min-w-0 bg-transparent" />
-              </div>
+              <ScheduleDateFields dates={item.props} onChange={patch => onDates(item, patch)} />
             </div>
             <div className="relative flex flex-1">
               {labels.map(({holiday, weekend}, i) => <span key={i} className={`flex-1 border-l border-[var(--border-subtle)] ${holiday || weekend ? 'bg-rose-500/5' : ''}`} />)}
