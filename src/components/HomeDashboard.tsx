@@ -13,6 +13,7 @@ import {
   Search,
   Folder,
   ArrowUpDown,
+  Trash2,
 } from 'lucide-react';
 import { PageDoc } from '../types';
 import { COVER_PRESETS } from '../constants/presets';
@@ -21,6 +22,7 @@ import { resolveAssetUrl } from '../utils/markdown';
 interface HomeDashboardProps {
   pages: PageDoc[];
   onSelectPage: (id: string) => void;
+  onTrashPage: (page: PageDoc) => void;
   onOpenNewNote: () => void;
   onImportDocuments: () => void;
   onOpenDailyNote: () => void;
@@ -65,9 +67,26 @@ const CARD_TINTS = [
   'from-cyan-500/12 via-sky-500/8 to-transparent',
 ];
 
+function HomeTrashButton({ page, onTrash, className = '' }: {
+  page: PageDoc;
+  onTrash: (page: PageDoc) => void;
+  className?: string;
+}) {
+  return (
+    <button type="button"
+      aria-label={`${page.title || '제목 없음'} 휴지통으로 이동`}
+      title="휴지통으로 이동"
+      className={`shrink-0 rounded-md p-2 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500 focus-visible:outline focus-visible:outline-2 ${className}`}
+      onClick={event => { event.stopPropagation(); onTrash(page); }}>
+      <Trash2 size={15} />
+    </button>
+  );
+}
+
 export const HomeDashboard: React.FC<HomeDashboardProps> = ({
   pages,
   onSelectPage,
+  onTrashPage,
   onOpenNewNote,
   onImportDocuments,
   onOpenDailyNote,
@@ -397,65 +416,68 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               const excerpt = getExcerpt(p.content || '');
               const tint = CARD_TINTS[idx % CARD_TINTS.length];
               return (
-                <button
-                  key={`gal-${p.id}`}
-                  type="button"
-                  onClick={() => onSelectPage(p.id)}
-                  className="group text-left rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-blue-500/50 hover:shadow-lg hover:-translate-y-0.5 transition-all overflow-hidden flex flex-col"
-                >
-                  {/* Visual Cover / Tinted Banner */}
-                  <div
-                    className={`h-24 w-full relative overflow-hidden flex items-end p-3 ${
-                      !coverPreset && !isCustomCover ? `bg-gradient-to-br ${tint} bg-[var(--bg-sidebar)]/60` : ''
-                    }`}
-                    style={coverPreset ? { background: coverPreset.css } : undefined}
+                <div key={p.id} className="relative min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onSelectPage(p.id)}
+                    className="group h-full w-full text-left rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-blue-500/50 hover:shadow-lg hover:-translate-y-0.5 transition-all overflow-hidden flex flex-col"
                   >
-                    {isCustomCover && (
-                      <img
-                        src={resolveAssetUrl(p.cover)}
-                        alt=""
-                        className="absolute inset-0 w-full h-full object-cover"
-                      />
-                    )}
-                    <span className="relative z-10 text-[28px] leading-none drop-shadow-sm">
-                      {p.icon || (p.type === 'database' ? '🗂️' : '📄')}
-                    </span>
-                    {p.folder && (
-                      <span className="relative z-10 ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-primary)]/85 backdrop-blur-sm border border-[var(--border-subtle)] text-[var(--text-muted)] max-w-[140px] truncate">
-                        <Folder size={10} className="shrink-0 text-amber-500" />
-                        <span className="truncate">{p.folder}</span>
+                    {/* Visual Cover / Tinted Banner */}
+                    <div
+                      className={`h-24 w-full relative overflow-hidden flex items-end p-3 ${
+                        !coverPreset && !isCustomCover ? `bg-gradient-to-br ${tint} bg-[var(--bg-sidebar)]/60` : ''
+                      }`}
+                      style={coverPreset ? { background: coverPreset.css } : undefined}
+                    >
+                      {isCustomCover && (
+                        <img
+                          src={resolveAssetUrl(p.cover)}
+                          alt=""
+                          className="absolute inset-0 w-full h-full object-cover"
+                        />
+                      )}
+                      <span className="relative z-10 text-[28px] leading-none drop-shadow-sm">
+                        {p.icon || (p.type === 'database' ? '🗂️' : '📄')}
                       </span>
-                    )}
-                  </div>
+                      {p.folder && (
+                        <span className="relative z-10 ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-primary)]/85 backdrop-blur-sm border border-[var(--border-subtle)] text-[var(--text-muted)] max-w-[140px] truncate">
+                          <Folder size={10} className="shrink-0 text-amber-500" />
+                          <span className="truncate">{p.folder}</span>
+                        </span>
+                      )}
+                    </div>
 
-                  {/* Card Body */}
-                  <div className="p-3.5 flex-1 flex flex-col gap-1.5">
-                    <div className="font-semibold text-[14px] truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                      {p.title || '제목 없음'}
-                    </div>
-                    <p className="text-[12px] text-[var(--text-muted)] line-clamp-2 leading-relaxed flex-1">
-                      {excerpt || '내용 없음'}
-                    </p>
-                    <div className="flex items-center justify-between gap-2 pt-2 mt-1 border-t border-[var(--border-subtle)]/60 text-[11px] text-[var(--text-muted)]">
-                      <div className="flex flex-wrap gap-1 min-w-0">
-                        {(p.props?.tags || []).slice(0, 2).map((t) => (
-                          <span
-                            key={`${p.id}-gt-${t}`}
-                            className="px-1.5 py-0.2 rounded bg-blue-500/10 text-blue-600 dark:text-blue-300 text-[10.5px]"
-                          >
-                            #{t}
-                          </span>
-                        ))}
+                    {/* Card Body */}
+                    <div className="p-3.5 flex-1 flex flex-col gap-1.5">
+                      <div className="font-semibold text-[14px] truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                        {p.title || '제목 없음'}
                       </div>
-                      <span className="shrink-0 tabular-nums">
-                        {new Date(p.updatedAt).toLocaleDateString('ko-KR', {
-                          month: 'short',
-                          day: 'numeric',
-                        })}
-                      </span>
+                      <p className="text-[12px] text-[var(--text-muted)] line-clamp-2 leading-relaxed flex-1">
+                        {excerpt || '내용 없음'}
+                      </p>
+                      <div className="flex items-center justify-between gap-2 pt-2 mt-1 border-t border-[var(--border-subtle)]/60 text-[11px] text-[var(--text-muted)]">
+                        <div className="flex flex-wrap gap-1 min-w-0">
+                          {(p.props?.tags || []).slice(0, 2).map((t) => (
+                            <span
+                              key={`${p.id}-gt-${t}`}
+                              className="px-1.5 py-0.2 rounded bg-blue-500/10 text-blue-600 dark:text-blue-300 text-[10.5px]"
+                            >
+                              #{t}
+                            </span>
+                          ))}
+                        </div>
+                        <span className="shrink-0 tabular-nums">
+                          {new Date(p.updatedAt).toLocaleDateString('ko-KR', {
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                </button>
+                  </button>
+                  <HomeTrashButton page={p} onTrash={onTrashPage}
+                    className="absolute right-2 top-2 z-20 bg-[var(--bg-primary)]/95 shadow-sm" />
+                </div>
               );
             })}
           </div>
@@ -467,50 +489,52 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
             {libraryPages.slice(0, 80).map((p) => {
               const excerpt = getExcerpt(p.content || '');
               return (
-                <button
-                  key={`lst-${p.id}`}
-                  type="button"
-                  onClick={() => onSelectPage(p.id)}
-                  className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-blue-500/45 hover:bg-[var(--bg-hover)]/60 text-left transition-all group"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <span className="text-[17px] shrink-0">
-                      {p.icon || (p.type === 'database' ? '🗂️' : '📄')}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-[13.5px] truncate group-hover:text-blue-600 dark:group-hover:text-blue-400">
-                        {p.title || '제목 없음'}
-                      </div>
-                      {excerpt && (
-                        <div className="text-[11.5px] text-[var(--text-muted)] truncate">
-                          {excerpt}
+                <div key={p.id} className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] pr-1.5 hover:bg-[var(--bg-hover)]/60">
+                  <button
+                    type="button"
+                    onClick={() => onSelectPage(p.id)}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left group"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <span className="text-[17px] shrink-0">
+                        {p.icon || (p.type === 'database' ? '🗂️' : '📄')}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-[13.5px] truncate group-hover:text-blue-600 dark:group-hover:text-blue-400">
+                          {p.title || '제목 없음'}
                         </div>
-                      )}
+                        {excerpt && (
+                          <div className="text-[11.5px] text-[var(--text-muted)] truncate">
+                            {excerpt}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0 text-[11px] text-[var(--text-muted)]">
-                    {(p.props?.tags || []).slice(0, 2).map((t) => (
-                      <span
-                        key={`${p.id}-lt-${t}`}
-                        className="hidden sm:inline px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-300"
-                      >
-                        #{t}
+                    <div className="flex items-center gap-2 shrink-0 text-[11px] text-[var(--text-muted)]">
+                      {(p.props?.tags || []).slice(0, 2).map((t) => (
+                        <span
+                          key={`${p.id}-lt-${t}`}
+                          className="hidden sm:inline px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-300"
+                        >
+                          #{t}
+                        </span>
+                      ))}
+                      {p.folder && (
+                        <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-sidebar)]">
+                          <Folder size={10} className="text-amber-500" />
+                          {p.folder}
+                        </span>
+                      )}
+                      <span className="tabular-nums">
+                        {new Date(p.updatedAt).toLocaleDateString('ko-KR', {
+                          month: 'short',
+                          day: 'numeric',
+                        })}
                       </span>
-                    ))}
-                    {p.folder && (
-                      <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--bg-sidebar)]">
-                        <Folder size={10} className="text-amber-500" />
-                        {p.folder}
-                      </span>
-                    )}
-                    <span className="tabular-nums">
-                      {new Date(p.updatedAt).toLocaleDateString('ko-KR', {
-                        month: 'short',
-                        day: 'numeric',
-                      })}
-                    </span>
-                  </div>
-                </button>
+                    </div>
+                  </button>
+                  <HomeTrashButton page={p} onTrash={onTrashPage} />
+                </div>
               );
             })}
           </div>
@@ -526,6 +550,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                   <th className="py-2.5 px-3 font-semibold w-40">폴더</th>
                   <th className="py-2.5 px-3 font-semibold w-48 hidden sm:table-cell">태그</th>
                   <th className="py-2.5 px-3.5 font-semibold w-28 text-right">수정일</th>
+                  <th className="w-10"><span className="sr-only">노트 작업</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -565,6 +590,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                     </td>
                     <td className="py-2.5 px-3.5 text-right text-[var(--text-muted)] tabular-nums text-[11.5px]">
                       {new Date(p.updatedAt).toLocaleDateString('ko-KR')}
+                    </td>
+                    <td className="px-1.5">
+                      <HomeTrashButton page={p} onTrash={onTrashPage} />
                     </td>
                   </tr>
                 ))}

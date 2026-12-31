@@ -7,6 +7,10 @@ contextBridge.exposeInMainWorld('folio', {
     const safe = Math.min(1.5, Math.max(0.75, Number(factor) || 1));
     webFrame.setZoomFactor(safe);
   },
+  getSupertonicStatus: () => ipcRenderer.invoke('reader:supertonicStatus'),
+  installSupertonic: (accepted) => ipcRenderer.invoke('reader:installSupertonic', accepted),
+  synthesizeReaderSpeech: (input) => ipcRenderer.invoke('reader:synthesize', input),
+  stopReaderSpeech: () => ipcRenderer.invoke('reader:stop'),
   getVaultInfo: () => ipcRenderer.invoke('vault:getInfo'),
   chooseVaultFolder: () => ipcRenderer.invoke('vault:chooseFolder'),
   openInFinder: (filePath) => ipcRenderer.invoke('vault:openInFinder', filePath),

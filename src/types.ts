@@ -268,7 +268,25 @@ export interface GitHistoryResult {
   commits: GitCommitItem[];
 }
 
+export interface ReaderSpeechSettings {
+  voice: number;
+  speed: number;
+  pitch: number;
+  range: number;
+}
+
+export interface SupertonicStatus {
+  ready: boolean;
+  downloading: boolean;
+  receivedBytes: number;
+  downloadBytes: number;
+}
+
 export interface FolioBridge {
+  getSupertonicStatus?: () => Promise<SupertonicStatus>;
+  installSupertonic?: (accepted: boolean) => Promise<SupertonicStatus>;
+  synthesizeReaderSpeech?: (input: ReaderSpeechSettings & { text: string; engine?: 'pulip' | 'supertonic' }) => Promise<Float32Array>;
+  stopReaderSpeech?: () => Promise<void>;
   isElectron: boolean;
   platform?: string;
   getVaultInfo: () => Promise<VaultInfo>;

@@ -24,6 +24,8 @@ const http = require('http');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { pathToFileURL } = require('url');
+const { synthesizePulip, stopPulipTts } = require('./modules/pulipTts.cjs');
+const { createSupertonicModels } = require('./modules/supertonicModels.cjs');
 const matter = require('gray-matter');
 const {
   isPathInsideVault,
@@ -2013,15 +2015,39 @@ app.whenReady().then(() => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   stopAgentBridgeServer();
+  stopPulipTts();
 });
 
 app.on('window-all-closed', () => {
+  stopPulipTts();
   if (process.platform !== 'darwin') {
     app.quit();
   }
 });
 
 // ================= VAULT IPC HANDLERS =================
+
+const supertonicModels = createSupertonicModels(app.getPath('userData'));
+
+handleRendererRequest('reader:supertonicStatus', () => supertonicModels.getStatus());
+handleRendererRequest('reader:installSupertonic', async (_e, accepted) => {
+  if (accepted !== true) throw new Error('모델 이용 조건에 동의해 주세요.');
+  try {
+    await supertonicModels.ensureInstalled((url, options) => net.fetch(url, options));
+  } catch (error) {
+    console.error('Supertonic model setup failed:', error.message);
+    throw new Error('Supertonic 모델을 설치하지 못했습니다. 연결 상태를 확인하고 다시 시도해 주세요.');
+  }
+  return supertonicModels.getStatus();
+});
+handleRendererRequest('reader:synthesize', (_e, input) => {
+  if (input?.engine === 'supertonic') {
+    if (!supertonicModels.getStatus().ready) throw new Error('Supertonic 모델을 먼저 설치해 주세요.');
+    return synthesizePulip(input, supertonicModels.directory);
+  }
+  return synthesizePulip(input);
+});
+handleRendererRequest('reader:stop', () => { stopPulipTts(); });
 
 handleRendererRequest('vault:getInfo', () => {
   return {

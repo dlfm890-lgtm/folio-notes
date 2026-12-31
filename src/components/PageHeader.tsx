@@ -13,6 +13,7 @@ import {
   ListPlus,
   Plus,
   Folder,
+  Trash2,
 } from 'lucide-react';
 import { DatabaseSchema, ItemProps, PageDoc } from '../types';
 import {
@@ -32,6 +33,7 @@ interface PageHeaderProps {
   compact?: boolean;
   onUpdatePage: (patch: Partial<PageDoc>) => void;
   onEnterTitle?: () => void;
+  onTrash?: () => void;
 }
 
 export const PageHeader: React.FC<PageHeaderProps> = ({
@@ -41,6 +43,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   compact = false,
   onUpdatePage,
   onEnterTitle,
+  onTrash,
 }) => {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [coverOpen, setCoverOpen] = useState(false);
@@ -294,21 +297,31 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         )}
 
         {/* Page Title Input (IME safe!) */}
-        <input
-          type="text"
-          value={page.title}
-          onChange={(e) => onUpdatePage({ title: e.target.value })}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing && onEnterTitle) {
-              e.preventDefault();
-              onEnterTitle();
-            }
-          }}
-          placeholder="제목 없음"
-          className={`w-full bg-transparent outline-none font-bold tracking-tight text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/40 ${
-            compact ? 'text-[26px]' : 'text-[34px]'
-          } leading-tight mb-3`}
-        />
+        <div className="mb-3 flex items-start gap-2">
+          <input
+            type="text"
+            value={page.title}
+            onChange={(e) => onUpdatePage({ title: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && onEnterTitle) {
+                e.preventDefault();
+                onEnterTitle();
+              }
+            }}
+            placeholder="제목 없음"
+            className={`min-w-0 flex-1 bg-transparent outline-none font-bold tracking-tight text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/40 ${
+              compact ? 'text-[26px]' : 'text-[34px]'
+            } leading-tight`}
+          />
+          {onTrash && !page.isTrashed && (
+            <button type="button" onClick={onTrash}
+              className="mt-0.5 flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] px-2 py-1.5 text-xs text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
+              aria-label="열린 노트 휴지통으로 이동" title="휴지통으로 이동">
+              <Trash2 size={14} />
+              {!compact && <span>휴지통</span>}
+            </button>
+          )}
+        </div>
 
         {/* Universal Tag Bar for every normal note (always visible under title) */}
         {!parentDatabase && (

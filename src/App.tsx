@@ -721,27 +721,34 @@ export const App: React.FC = () => {
     [showToast]
   );
 
+  const trashInProgress = useRef(new Set<string>());
   const handleTrashPage = useCallback(
     async (page: PageDoc) => {
-      await flushPendingSaves();
-      const trashed: PageDoc = {
-        ...page,
-        isTrashed: true,
-        isFavorite: false,
-        trashedAt: new Date().toISOString(),
-      };
-      const saved = await storage.savePage(trashed);
-      setPages((prev) => {
-        const next = prev.map((p) => (p.id === saved.id ? saved : p));
-        if (activePageId === saved.id) {
-          const fallback = next.find((p) => !p.isTrashed && p.id !== saved.id);
-          setActivePageId(fallback?.id || null);
-        }
-        return next;
-      });
-      showToast('휴지통(.trash)으로 이동했습니다.');
+      if (page.isTrashed || trashInProgress.current.has(page.id)) return false;
+      trashInProgress.current.add(page.id);
+      try {
+        const latestPage = pendingPagesRef.current.get(page.id) ?? page;
+        await flushPendingSaves();
+        const saved = await storage.savePage({
+          ...latestPage,
+          isTrashed: true,
+          isFavorite: false,
+          trashedAt: new Date().toISOString(),
+        });
+        vaultRefreshRevision.current += 1;
+        setPages((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+        setOpenTabIds((prev) => prev.filter((id) => id !== saved.id));
+        setSplitPageId((prev) => prev === saved.id ? null : prev);
+        showToast('휴지통으로 이동했습니다.');
+        return true;
+      } catch (err) {
+        showToast(formatIpcError(err, '노트를 휴지통으로 옮기지 못했습니다.'), 6000);
+        return false;
+      } finally {
+        trashInProgress.current.delete(page.id);
+      }
     },
-    [activePageId, showToast, flushPendingSaves]
+    [showToast, flushPendingSaves, formatIpcError]
   );
 
   const handleRestorePage = useCallback(
@@ -1123,14 +1130,14 @@ export const App: React.FC = () => {
     async (pageIds: string[]) => {
       const idSet = new Set(pageIds);
       const targets = pages.filter((p) => idSet.has(p.id) && !p.isTrashed);
-      for (const p of targets) {
-        await handleTrashPage(p);
+      let moved = 0;
+      for (const page of targets) {
+        if (await handleTrashPage(page)) moved += 1;
       }
-      setOpenTabIds((prev) => prev.filter((id) => !idSet.has(id)));
-      if (splitPageId && idSet.has(splitPageId)) setSplitPageId(null);
-      showToast(`${targets.length}개 노트를 휴지통으로 이동했습니다.`);
+      if (moved === targets.length && moved > 1) showToast(`${moved}개 노트를 휴지통으로 이동했습니다.`);
+      else if (moved > 0) showToast(`${moved}개를 휴지통으로 이동했고 ${targets.length - moved}개는 이동하지 못했습니다.`, 6000);
     },
-    [pages, handleTrashPage, splitPageId, showToast]
+    [pages, handleTrashPage, showToast]
   );
 
   // Global keyboard shortcuts
@@ -1258,6 +1265,13 @@ export const App: React.FC = () => {
     () => pages.find((p) => p.id === activePageId && !p.isTrashed) || null,
     [pages, activePageId]
   );
+
+  useEffect(() => {
+    if (!activePageId || !pages.some(page => page.id === activePageId && page.isTrashed)) return;
+    const remaining = pages.filter(page => !page.isTrashed);
+    const nextTab = [...openTabIds].reverse().find(id => remaining.some(page => page.id === id));
+    setActivePageId(nextTab ?? remaining[0]?.id ?? null);
+  }, [activePageId, pages, openTabIds]);
 
   const parentDatabase = useMemo(() => {
     if (!activePage?.parentId) return null;
@@ -1964,6 +1978,7 @@ export const App: React.FC = () => {
           {homeOpen ? (
             <HomeDashboard
               pages={pages}
+              onTrashPage={(page) => void handleTrashPage(page)}
               onSelectPage={(id) => navigateToPage(id)}
               onOpenNewNote={() => setNewNoteModal({ open: true })}
               onImportDocuments={handleImportMarkdown}
@@ -2014,6 +2029,7 @@ export const App: React.FC = () => {
             <div className="min-w-0">
               <PageHeader
                 page={activePage}
+                onTrash={() => void handleTrashPage(activePage)}
                 parentDatabase={parentDatabase}
                 folders={folders}
                 compact={Boolean(splitPageId)}
@@ -2270,6 +2286,7 @@ export const App: React.FC = () => {
               >
                 <PageHeader
                   page={splitPage}
+                  onTrash={() => void handleTrashPage(splitPage)}
                   parentDatabase={null}
                   folders={folders}
                   compact

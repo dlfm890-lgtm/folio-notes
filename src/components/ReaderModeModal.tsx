@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Minus, Plus, Sun, Moon, BookOpen } from 'lucide-react';
 import { PageDoc } from '../types';
 import { InlineMarkdown } from './InlineMarkdown';
+import { ReaderSpeechControls } from './ReaderSpeechControls';
 
 interface ReaderModeModalProps {
   open: boolean;
@@ -14,6 +15,7 @@ export const ReaderModeModal: React.FC<ReaderModeModalProps> = ({ open, page, on
   const [darkReader, setDarkReader] = useState(false);
   const [progress, setProgress] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const articleRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -107,6 +109,8 @@ export const ReaderModeModal: React.FC<ReaderModeModalProps> = ({ open, page, on
         </div>
       </div>
 
+      <ReaderSpeechControls key={page.id} page={page} dark={darkReader} articleRef={articleRef} />
+
       {/* Reader Content */}
       <div
         ref={scrollRef}
@@ -114,6 +118,7 @@ export const ReaderModeModal: React.FC<ReaderModeModalProps> = ({ open, page, on
         className="flex-1 overflow-y-auto px-6 py-12"
       >
         <article
+          ref={articleRef}
           style={{ fontSize: `${fontSize}px`, lineHeight: 1.85 }}
           className="max-w-[820px] mx-auto space-y-5 folio-font-serif"
         >

@@ -319,7 +319,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onOpenReaderMode}
             className="flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-            data-tip="설교 · 발표 큰 글씨 낭독 모드"
+            aria-label="낭독"
+            data-tip="큰 글씨 보기 · PulipTTS 음성 낭독"
           >
             <BookOpen size={14} />
             <span className="hidden xl:inline">낭독</span>
